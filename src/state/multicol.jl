@@ -149,6 +149,7 @@ module multicol
 
             # Allocate arrays and copy other variables
             for field in shared_fields
+                isdefined(atmos, field) || continue
                 try
                     setfield!(globe.atmos_arr[i], field, deepcopy(getfield(atmos, field)))
                 catch e
@@ -205,6 +206,7 @@ module multicol
     """
     function copy_atmos_fields!(dst::atmosphere.Atmos_t, src::atmosphere.Atmos_t)::Bool
         for field in shared_fields
+            isdefined(src, field) || continue
             if isa(getfield(src, field), AbstractArray)
                 copyto!(getfield(dst, field), getfield(src, field))
             else

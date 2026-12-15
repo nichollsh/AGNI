@@ -99,8 +99,11 @@ end
     # copy from column to worker
     @testset "copy_atmos_fields" begin
 
-        # init
-        atmos = _make_grey_atmos()
+        # Test both copy paths without FastChem, even when CI sets FC_DIR.
+        atmos = withenv("FC_DIR" => nothing) do
+            _make_grey_atmos()
+        end
+        @test !atmos.flag_fastchem
         globe = multicol.Globe_t()
         lons = Float64[0.0, 45.0, 160.0]
         lats = Float64[0.0, 0.0, 0.0]
