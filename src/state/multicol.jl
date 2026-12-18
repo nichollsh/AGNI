@@ -208,7 +208,7 @@ module multicol
         for field in shared_fields
             isdefined(src, field) || continue
             if isa(getfield(src, field), AbstractArray)
-                copyto!(getfield(dst, field), getfield(src, field))
+                copy!(getfield(dst, field), getfield(src, field))
             else
                 setfield!(dst, field, getfield(src, field))
             end
