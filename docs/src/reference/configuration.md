@@ -165,9 +165,9 @@ Optional subsection for configuring deep atmospheric heating (e.g., from tidal d
 | Parameter         | Description   |
 | ----------------: | :------------ |
 | `Pmid          `  | Center pressure of the Gaussian heating profile [bar]. |
-| `Pwid          `  | Width of the Gaussian heating profile in log-Pascal units. |
+| `Pwid          `  | Standard deviation of the Gaussian heating profile in log10 pressure [dex]. |
 | `power_mode    `  | Power mode for heating: "off" (disabled), "rel" (relative to instellation), or "abs" (absolute flux). |
-| `norm_method   `  | Normalisation coordinate: "pressure" (legacy dF/dP), or "mass" (dm-weighted). |
+| `norm_method   `  | Weight layers by log-pressure interval ("pressure") or layer mass ("mass"). Both methods conserve the prescribed flux. |
 | `domain        `  | How to handle Pmid outside atmospheric domain: "clamp" or "boundary_flux". |
 | `flux_rel      `  | Fraction of instellation to deposit as deep heating [dimensionless]. Used when `power_mode="rel"`. |
 | `flux_abs      `  | Absolute heating flux to deposit [W m$^{-2}$]. Used when `power_mode="abs"`. |

@@ -114,8 +114,13 @@ module energy
     - `"rel"`   total flux = `deepheat_flux_rel * instellation` (stellar efficiency)
     - `"abs"`   total flux = `deepheat_flux_abs` (fixed radiative flux in W m⁻²)
 
-    The flux gradient is defined as:
-    dF_deep/dP = F_total / (sqrt(2π) * σ_P * P) * exp(-(ln(P) - ln(P_dep))² / (2 * σ_P²))
+    Use a Gaussian in log10(P) to set the relative vertical distribution
+    of the prescribed flux.
+
+    Layer weights scale as G * ΔP / P for pressure weighting and G * ΔP / g
+    for mass weighting. The weights are normalised so that the cumulative
+    flux at the bottom matches the prescribed flux, accounting for the
+    internal flux sign convention.
 
     This flux is integrated from the TOA downwards to obtain the cumulative
     flux at each cell edge, representing energy being deposited into the atmosphere.
@@ -160,54 +165,40 @@ module energy
             return true
         end
 
-        # Prepare log-pressure variables
-        log_Pmid::Float64 = log10(atmos.deepheat_Pmid)
-        log_P::Array{Float64,1} = log10.(atmos.p)
-
-        # Integrate from TOA downwards to get cumulative flux at each level edge
-        atmos.flux_deep[1] = 0.0
-
+        # Select the weighting for each atmospheric layer
         if atmos.deepheat_norm_method == "pressure"
-            # Legacy: pressure-normalised dF/dP profile
-            norm_factor::Float64 = 1.0 / (sqrt(2.0 * π) * sigma_P)
-            dF_dP::Float64 = 0.0
-            gaussian::Float64 = 0.0
-
-            @inbounds for i in 1:atmos.nlev_c
-                gaussian = exp(-(log_P[i] - log_Pmid)^2 / (2.0 * sigma_P^2))
-                dF_dP = F_total * norm_factor * gaussian / atmos.p[i]
-                atmos.flux_deep[i+1] = atmos.flux_deep[i] + dF_dP * (atmos.pl[i+1] - atmos.pl[i])
-            end
-
+            divisor = atmos.p
         elseif atmos.deepheat_norm_method == "mass"
-            # dm-weighted normalisation: ensures Σ(ε_dep*dm) = F_total
-            # Column mass per unit area for layer i: dm_i = dp_i / g_i  [kg m⁻²]
-            denom::Float64 = 0.0
-            G::Float64 = 0.0
-            dm_i::Float64 = 0.0
-
-            @inbounds for i in 1:atmos.nlev_c
-                G = exp(-(log_P[i] - log_Pmid)^2 / (2.0 * sigma_P^2))
-                dm_i = (atmos.pl[i+1] - atmos.pl[i]) / atmos.g[i]
-                denom += G * dm_i
-            end
-
-            if denom <= 1e-10
-                @warn "Deep heating normalisation factor has non-positive denominator: $denom"
-                return false
-            end
-
-            scale::Float64 = F_total / denom
-            @inbounds for i in 1:atmos.nlev_c
-                G = exp(-(log_P[i] - log_Pmid)^2 / (2.0 * sigma_P^2))
-                dm_i = (atmos.pl[i+1] - atmos.pl[i]) / atmos.g[i]
-                atmos.flux_deep[i+1] = atmos.flux_deep[i] + (scale * G * dm_i)
-            end
-
+            divisor = atmos.g
         else
             @warn "Invalid deep heating normalisation: $(atmos.deepheat_norm_method)"
             return false
         end
+
+        iszero(F_total) && return true
+
+        # Gaussian profile in log-pressure space
+        log_Pmid = log10(atmos.deepheat_Pmid)
+        log_G = @. -0.5 * ((log10(atmos.p) - log_Pmid) / sigma_P)^2
+        # Shift the exponent to avoid underflow for narrow profiles
+        peak = maximum(log_G)
+
+        # Accumulate the relative layer weights from the top down
+        D = atmos.flux_deep
+        for j in eachindex(atmos.p)
+            dp = atmos.pl[j+1] - atmos.pl[j]
+            D[j+1] = D[j] + exp(log_G[j] - peak) * (dp / divisor[j])
+        end
+
+        # Normalise the cumulative profile over the grid
+        total_weight = D[end]
+        if !isfinite(total_weight) || total_weight <= 0.0
+            @warn "Invalid deep heating weight sum: $total_weight"
+            fill!(D, 0.0)
+            return false
+        end
+
+        @. D = F_total * (D / total_weight)
 
         return true
     end

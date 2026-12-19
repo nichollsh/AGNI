@@ -35,6 +35,68 @@ function _make_greygas_atmos(; instellation::Float64=1000.0,
 end
 
 @testset "deep_heating" begin
+    # Both weighting methods should recover the prescribed flux
+    @testset "normalisation_preserves_prescribed_flux" begin
+        atmos = _make_greygas_atmos()
+        for method in ("pressure", "mass")
+
+            @test atmosphere.set_deep_heating!(
+                atmos, 1.0e5, 4.0,
+                0.0, 10.0,
+                method, "clamp", "abs"
+            )
+
+            @test energy.deep_heating!(atmos)
+
+            @test isapprox(atmos.flux_deep[1], 0.0; atol=1e-12)
+
+            @test isapprox(-atmos.flux_deep[end], 10.0;
+                            rtol=1e-10, atol=1e-12)
+
+            @test all(isfinite, atmos.flux_deep)
+
+            # Check the weighting used by each method
+            z = log10.(atmos.p ./ 1.0e5) ./ 4.0
+            G = exp.(-0.5 .* z.^2)
+
+            divisor = method == "pressure" ? atmos.p : atmos.g
+            w = G .* diff(atmos.pl) ./ divisor
+
+            @test isapprox(-diff(atmos.flux_deep),
+                            10.0 .* w ./ sum(w);
+                            rtol=1e-10, atol=1e-12)
+
+            # Zero flux must clear the previous profile
+            atmos.deepheat_flux_abs = 0.0
+            @test energy.deep_heating!(atmos)
+            @test all(iszero, atmos.flux_deep)
+
+        end
+
+        atmosphere.deallocate!(atmos)
+    end
+
+    @testset "narrow_gaussian" begin
+        atmos = _make_greygas_atmos(nlev_c=15, p_surf=1e3, p_top=1e-10)
+
+        # Centre the Gaussian between two widely spaced levels
+        j = argmax(diff(log10.(atmos.p)))
+        Pmid = sqrt(atmos.p[j] * atmos.p[j+1])
+
+        for method in ("pressure", "mass")
+            ok = atmosphere.set_deep_heating!(atmos,
+                                            Pmid, 0.01,
+                                            0.0, 7.0,
+                                            method, "clamp", "abs")
+            @test ok
+            @test energy.deep_heating!(atmos)
+            @test all(isfinite, atmos.flux_deep)
+            @test isapprox(-atmos.flux_deep[end], 7.0; atol=1e-10)
+        end
+
+        atmosphere.deallocate!(atmos)
+    end
+
     @testset "mass_norm_rel" begin
         atmos = _make_greygas_atmos(instellation=1000.0)
 
