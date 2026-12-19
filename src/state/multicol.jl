@@ -50,6 +50,7 @@ module multicol
         redist_Pmid::Array{Float64,1}              # pressure midpoints for heat redistribution [Pa]
         redist_Pwid::Array{Float64,1}              # pressure widths for heat redistribution [log pressure]
         redist_flux::Array{Float64,1}              # heat redistribution flux for each column [W m-2]
+        area_fraction::Vector{Float64}             # Fraction of planetary area per column
 
         # Planetary boundary conditions (global)
         flux_int::Float64                  # flux loss from planet [W m-2]
@@ -86,7 +87,11 @@ module multicol
     - `lats::Array{Float64,1}`      latitudes for each column (degrees)
     - `redist_flux::Array{Float64,1}`  heat redistribution flux for each column [W m-2]
     - `redist_Pmid::Array{Float64,1}`  pressure midpoints for heat redistribution [Pa]
-    - `redist_Pwid::Array{Float64,1}`  pressure widths for
+    - `redist_Pwid::Array{Float64,1}`  Gaussian widths in log10 pressure [dex]
+
+    Keyword arguments:
+    - `area_fraction`  fraction of planetary area represented by each column.
+                       Defaults to equal areas. Values must be positive and sum to 1.
 
     Returns:
     - `Bool`                        globe was successfully constructed
@@ -96,7 +101,8 @@ module multicol
                             lats::Array{Float64,1},
                             redist_flux::Array{Float64,1},
                             redist_Pmid::Array{Float64,1},
-                            redist_Pwid::Array{Float64,1}
+                            redist_Pwid::Array{Float64,1};
+                            area_fraction=nothing
                         )::Bool
 
         # Fail safe
@@ -138,6 +144,21 @@ module multicol
         globe.redist_Pwid = redist_Pwid
         globe.redist_flux = redist_flux
 
+        # Assume equal-area columns unless specified otherwise
+        if globe.ncol == 0
+            @warn "At least one atmospheric column is required"
+            return false
+        end
+
+        if isnothing(area_fraction)
+            globe.area_fraction = fill(1.0 / globe.ncol, globe.ncol)
+        elseif area_fraction isa AbstractVector{<:Real}
+            globe.area_fraction = Float64.(area_fraction)
+        else
+            @warn "Invalid column area fractions"
+            return false
+        end
+
         # Instantiate array of auxiliary atmospheric columns
         globe.atmos_arr = atmosphere.Atmos_t[atmosphere.Atmos_t() for _ in 1:globe.ncol]
 
@@ -172,20 +193,15 @@ module multicol
             # Set TOA heating
             globe.atmos_arr[i].toa_heating = atmosphere.calc_toa_heating(globe.atmos_arr[i])
 
-            # Set deep heating
-            atmosphere.set_deep_heating!(globe.atmos_arr[i],
-                                            globe.redist_Pmid[i],
-                                            globe.redist_Pwid[i],
-                                            0.0,
-                                            globe.redist_flux[i],
-                                            "pressure", "boundary_flux", "abs")
-
             # Check that arrays have correct length
             if length(globe.atmos_arr[i].tmp) != atmos.nlev_c
                 @warn "Globe column $i has unexpected number of vertical levels ($(length(globe.atmos_arr[i].tmp)))"
                 return false
             end
         end
+
+        # Initialise deep heating/redistribution for all columns
+        set_redist!(globe) || return false
 
         # Set the globe as constructed
         globe.is_constructed = true
@@ -393,6 +409,17 @@ module multicol
         #   - planet radius
         #   - planet rotation rate
 
+        # Validate the column areas and redistribution parameters
+        a, q = globe.area_fraction, globe.redist_flux
+        fields = (a, q, globe.redist_Pmid, globe.redist_Pwid)
+
+        if !all(v -> length(v) == globe.ncol && all(isfinite, v), fields) ||
+           !all(>(0), a) ||
+           !isapprox(sum(a), 1.0; atol=1e-12, rtol=0.0)
+            @warn "Invalid column areas or redistribution parameters"
+            return false
+        end
+
         # Loop through columns
         for (i,atmos) in enumerate(globe.atmos_arr)
 
@@ -410,4 +437,39 @@ module multicol
         return succ
     end
 
+    """
+    Check heat redistribution fluxes after all column fluxes have been calculated.
+    """
+    function check_redist(globe::Globe_t)::Bool
+        air = zeros(globe.ncol)
+        boundary = zeros(globe.ncol)
+
+        for (i, atm) in enumerate(globe.atmos_arr)
+            D = atm.flux_deep
+
+            # Check the prescribed flux in each column
+            if length(D) != atm.nlev_l || !all(isfinite, D) ||
+               !isapprox(-D[end], globe.redist_flux[i]; rtol=1e-10, atol=1e-12)
+                @warn "Invalid redistribution flux in column $i"
+                return false
+            end
+
+            # Area-weighted atmospheric and boundary contributions
+            a = globe.area_fraction[i]
+            air[i] = a * (D[1] - D[end])
+            boundary[i] = -a * D[1]
+        end
+
+        # Check global conservation
+        for (name, terms) in (("atmospheric", air), ("boundary", boundary))
+            net = sum(terms)
+
+            if !isfinite(net) || abs(net) > 1e-12 * max(1.0, sum(abs, terms))
+                @warn "Unbalanced $name redistribution ($net W m^-2)"
+                return false
+            end
+        end
+
+        return true
+    end
 end # end module

@@ -52,7 +52,7 @@ module solve_globe
 
             # Update heating profiles, after first iteration
             if iter>1
-                succ &= multicol.set_redist!(globe)
+                multicol.set_redist!(globe) || return false
                 @info "Updated columns' heat redistribution profiles"
             end
 
@@ -91,6 +91,7 @@ module solve_globe
         end
 
         if conv
+            multicol.check_redist(globe) || return false
             @info "Globe solve converged"
         else
             @warn "Globe solve did not converge ($globe_iters iterations)"

@@ -678,15 +678,13 @@ module AGNI
                                 # TODO: arrays below should be calcualted in the multicol module, not provided by the user
                                 cfg["planet"]["globe"]["redist_flux"],
                                 cfg["planet"]["globe"]["redist_Pmid"] .* 1e5,
-                                cfg["planet"]["globe"]["redist_Pwid"]
+                                cfg["planet"]["globe"]["redist_Pwid"];
+                                area_fraction=get(cfg["planet"]["globe"],
+                                                  "area_fraction", nothing)
                                 )
                 @error "Could not construct globe object"
                 return false
             end
-
-            # configure globe redist
-            @debug "Set heat redist for globe"
-            multicol.set_redist!(globe)
         end
 
 
@@ -708,7 +706,7 @@ module AGNI
                                     atmosphere.set_aerosols!)
 
             # Calculate fluxes and heating rates
-            multicol.call_agnostic!( is_multicol ? globe : atmos,
+            flux_checked = multicol.call_agnostic!(is_multicol ? globe : atmos,
                                     energy.calc_fluxes!,
                                     radiative=true, latent_heat=incl_latent,
                                     convective=incl_convect, sens_heat=incl_sens,
@@ -716,6 +714,10 @@ module AGNI
                                     deep=incl_deep,
                                     calc_cf=Bool(cfg["plots"]["contribution"]),
                                     calc_hr=true)
+
+            if is_multicol
+                return_success &= (flux_checked && multicol.check_redist(globe))
+            end
 
         # Transparent atmosphere solver
         elseif sol == "transparent"

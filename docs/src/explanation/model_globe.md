@@ -18,6 +18,14 @@ where $\lambda_i \in [0^\circ, 360^\circ]$ and $\phi_i \in [-90^\circ, 90^\circ]
 
 Each column receives a heat-redistribution flux $F^\text{redist}_i$, deposited in log-pressure: an [advective heating term](@ref "Advective heating"). This allows a column to act as either a net heat source or a net heat sink [cronin_advective_2016](@citep). Physically-motivated scaling laws can drive the redistribution strength and profile quantities self-consistently from each column's temperature, composition, planetary radius, and rotation rate.
 
+Each column represents a fraction $a_i$ of the planetary surface area, set by `area_fraction`. Equal areas are assumed by default. Heat redistribution must satisfy
+
+```math
+\sum_i a_i F^\text{redist}_i = 0, \qquad \sum_i a_i = 1.
+```
+
+This balance is checked separately for atmospheric deposition and lower-boundary fluxes.
+
 ## Solving the globe
 
 `solver.solve_globe!` iterates over the set of columns, calling the standard [Newton-Raphson column solver](@ref "Obtaining a solution") independently on each one, then checks whether all columns have converged to a consistent total flux. Depending on `solution_type` (see [Solution types](@ref)). Each outer iteration re-solves every column to full convergence, multicolumn runs are correspondingly more computationally expensive than single-column runs, scaling roughly with the number of columns.

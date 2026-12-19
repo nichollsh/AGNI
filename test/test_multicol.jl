@@ -69,6 +69,7 @@ end
         @test all(isapprox.(globe.redist_Pmid, redist_Pmid; rtol=rtol))
         @test all(isapprox.(globe.redist_flux, redist_flux; rtol=rtol))
         @test all(isapprox.(globe.redist_Pwid, redist_Pwid; rtol=rtol))
+        @test all(isapprox.(globe.area_fraction, 1.0 / globe.ncol; rtol=rtol))
 
         # test number of columns
         @test length(globe.atmos_arr) == globe.ncol
@@ -88,6 +89,16 @@ end
         # test zenith angle positive
         for i in eachindex(lons)
             @test globe.atmos_arr[i].zenith_degrees >= 0.0
+        end
+
+        # test invalid column area fractions
+        for areas in ([0.5, 0.5],
+                      [0.0, 0.5, 0.5],
+                      [-0.1, 0.5, 0.6],
+                      [0.2, 0.2, 0.2],
+                      [NaN, 0.5, 0.5])
+            globe.area_fraction = areas
+            @test !multicol.set_redist!(globe)
         end
 
         # test tear-down
@@ -263,6 +274,80 @@ end
         # set new redist
         ok = multicol.set_redist!(globe)
         @test ok
+
+        # Column-specific Gaussian centres and widths
+        globe.redist_Pmid .= [1.0e2, 1.0e3, 1.0e4]
+        globe.redist_Pwid .= [4.0, 2.0, 0.7]
+
+        @test multicol.set_redist!(globe)
+
+        integrated_flux = zeros(globe.ncol)
+
+        for (i, atm) in enumerate(globe.atmos_arr)
+
+            @test energy.deep_heating!(atm)
+
+            @test isapprox(atm.flux_deep[1], 0.0; atol=1e-12)
+
+            # Integrate the layer heating
+            integrated_flux[i] = -sum(diff(atm.flux_deep))
+
+            @test isapprox(integrated_flux[i], globe.redist_flux[i];
+                           rtol=1e-10, atol=1e-12)
+
+            # Check the vertical heating profile
+            z = log10.(atm.p ./ globe.redist_Pmid[i]) ./ globe.redist_Pwid[i]
+            w = exp.(-0.5 .* z.^2) .* diff(atm.pl) ./ atm.p
+
+            @test isapprox(-diff(atm.flux_deep),
+                           globe.redist_flux[i] .* w ./ sum(w);
+                           rtol=1e-10, atol=1e-12)
+        end
+
+        # Check global conservation
+        @test isapprox(sum(globe.area_fraction .* integrated_flux),
+                       0.0; atol=1e-10)
+        @test multicol.check_redist(globe)
+
+        # Unequal-area columns
+        globe.area_fraction .= [0.5, 0.25, 0.25]
+
+        # The original fluxes no longer conserve energy
+        @test !multicol.check_redist(globe)
+
+        # Prescribe an area-weighted conservative redistribution
+        globe.redist_flux .= [-3.0, 2.0, 4.0]
+
+        @test multicol.set_redist!(globe)
+
+        for (i, atm) in enumerate(globe.atmos_arr)
+            @test energy.deep_heating!(atm)
+
+            integrated_flux[i] = -sum(diff(atm.flux_deep))
+
+            @test isapprox(integrated_flux[i], globe.redist_flux[i];
+                            rtol=1e-10, atol=1e-12)
+        end
+
+        # Check global conservation
+        @test isapprox(sum(globe.area_fraction .* integrated_flux),
+                        0.0; atol=1e-10)
+        @test multicol.check_redist(globe)
+
+        # Test condensation-driven surface pressure changes
+        # Set the surface pressure below the Gaussian centre pressure
+        atm = globe.atmos_arr[3]
+        atm.p_boa = 0.5 * atm.deepheat_Pmid
+        atmosphere.generate_pgrid!(atm)
+
+        @test energy.deep_heating!(atm)
+
+        # Apply redistribution as a surface flux
+        @test all(isapprox.(atm.flux_deep, -globe.redist_flux[3];
+                    rtol=0.0, atol=1e-12))
+
+        # Atmospheric heat redistribution is no longer balanced
+        @test !multicol.check_redist(globe)
 
         # tear down
         multicol.deconstruct!(globe)
