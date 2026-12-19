@@ -484,6 +484,32 @@ end
     @test ok2 == false
     errs2 = [l.message for l in logs2 if l.level == Logging.Error]
     @test any(occursin("globe.lons", m) for m in errs2)
+
+    # Multi-column redistribution with prescribed area fractions
+    for (areas, expected) in (([0.75, 0.25], true), ([0.5, 0.5], false))
+        cfg = _minimal_greygas_cfg()
+        cfg["execution"]["solver"] = "none"
+        cfg["plots"]["contribution"] = false
+
+        cfg["planet"]["globe"] = Dict(
+            "lons"          => [0.0, 180.0],
+            "lats"          => [0.0, 0.0],
+            "redist_flux"   => [-1.0, 3.0],
+            "redist_Pmid"   => fill(cfg["composition"]["p_surf"], 2),
+            "redist_Pwid"   => [1.0, 1.0],
+            "area_fraction" => areas
+        )
+
+        logs, ok = Test.collect_test_logs() do
+            AGNI.run_from_config(cfg)
+        end
+        @test ok == expected
+
+        if !expected
+            warns = [l.message for l in logs if l.level == Logging.Warn]
+            @test any(occursin("Unbalanced boundary redistribution", m) for m in warns)
+        end
+    end
 end
 
 # The optional `execution.broyden` key must reach the solver: when enabled, solver steps

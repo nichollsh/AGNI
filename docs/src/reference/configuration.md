@@ -36,9 +36,10 @@ Optional subsection which enables [multicolumn/global mode](@ref "Multicolumn an
 | -----------------: | :------------ |
 | `lons           `  | List of longitudes for each column [degrees, 0-360]. |
 | `lats           `  | List of latitudes for each column [degrees, -90 to 90]. |
-| `redist_flux    `  | List of prescribed heat-redistribution fluxes for each column [W m$^{-2}$]. |
+| `redist_flux    `  | List of prescribed heat redistribution flux for each column [W m$^{-2}$]. Positive values heat the column. |
 | `redist_Pmid    `  | List of central pressures for each column's redistribution profile [bar]. |
 | `redist_Pwid    `  | List of widths (in log-pressure space) for each column's redistribution profile. |
+| `area_fraction  `  | Optional area fractions for each column. Values must be positive and sum to 1. Defaults to equal areas. |
 
 
 ## `[files]`
