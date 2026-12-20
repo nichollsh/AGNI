@@ -298,7 +298,7 @@ module multicol
             succ &= copy_atmos_fields!(globe.atmos_wrk, globe.atmos_arr[i])
 
             # Run the function for this column, using the worker
-            succ = _is_succ(func(globe.atmos_wrk, args...; kwargs...))
+            succ &= _is_succ(func(globe.atmos_wrk, args...; kwargs...))
 
             # Copy data from worker back to aux
             succ &= copy_atmos_fields!(globe.atmos_arr[i], globe.atmos_wrk)

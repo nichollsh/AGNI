@@ -175,6 +175,16 @@ end
             @test isapprox(globe.atmos_arr[i].toa_heating, 123.0; rtol=0.0, atol=1e-6)
         end
 
+        # A failure in single column should not be masked by subsequent successful calls.
+        calls = Ref(0)
+        function _fail_first(_)
+            calls[] += 1
+            return calls[] > 1
+        end
+        ok = multicol.call_for_globe!(globe, _fail_first)
+        @test !ok
+        @test calls[] == globe.ncol
+
         # call agnostic on globe
         function _set_albedo!(atm; albedo::Float64=0.5)
             atm.albedo_b = albedo
