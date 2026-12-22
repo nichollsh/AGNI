@@ -237,6 +237,7 @@ module chemistry
         # Work arrays
         maxvmr::Dict{String, Float64} = Dict{String, Float64}() # max running VMR for each condensable
         x_sat::Float64 = 0.0
+        x_old::Float64 = 0.0    # VMR before demixing, cold trapping, and condensation
         supcrit::Bool =  false
 
         # Reset mixing ratios to post-chemistry values, since we will write to gas_vmr
@@ -257,6 +258,7 @@ module chemistry
 
             # For each condensate
             for c in atmos.condensates
+                x_old = atmos.gas_vmr[c][i]
 
                 # Handle de-mixing
                 if atmos.demixing && (atmos.tmp[i] < species.get_Tdemix(atmos.gas_dat[c], atmos.p[i], atmos.gas_vmr[c][i]))
@@ -301,7 +303,10 @@ module chemistry
                 end # end saturation check
 
                 # recalculate layer properties after raining-out this species
-                atmosphere.calc_layer_props!(atmos)
+                #   always for the first one, since the layer below was re-normalised
+                if (atmos.gas_vmr[c][i] != x_old) || (c == atmos.condensates[1])
+                    atmosphere.calc_layer_props!(atmos)
+                end
 
             end # end condensate
 
