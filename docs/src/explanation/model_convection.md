@@ -81,7 +81,7 @@ The parcel contains the H$_2$O that reaches its cell from below, before rainout 
 
 This option needs `rainout = true` and the Schwarzschild criterion. It must not be used with `latent_heat = true`, which describes the same heat in a different way (see [Phase change in the atmosphere](@ref)).
 
-The heat flux of a condensing column follows from a gradient that exceeds $\nabla_\text{moist}$ by only $10^{-6}$ to $10^{-4}$, which the default finite-difference width of the solver does not resolve. We recommend `fd_rel = 1e-7` and `fd_abs = 1e-8` (see [Configuration reference](@ref)).
+The heat flux of a condensing column follows from a gradient that exceeds $\nabla_\text{moist}$ by very little: about $3\times10^{-5}$ to $3\times10^{-4}$ in a hydrogen-rich atmosphere between 0.01 and 1 bar, for a flux near 100 W m$^{-2}$. The default finite-difference width of the solver does not resolve this. We recommend `fd_rel = 1e-7` and `fd_abs = 1e-8` (see [Configuration reference](@ref)).
 
 ## Eddy diffusion coefficient $K_{zz}$
 
