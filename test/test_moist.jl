@@ -168,6 +168,25 @@ end
         end
     end
 
+    # One path across a cell is as accurate as many short ones, and rain at the surface also
+    #    lowers the H2O of the parcels.
+    @testset "long_path_equals_many_short_paths" begin
+        atmos = _moist_column(Dict("H2O"=>0.5, "N2"=>0.5), 315.0, 1.0; nlev=16)
+        lift(t, p0, p1) = lift_parcel(atmos.gas_dat["H2O"], [atmos.gas_dat["N2"]], [1.0], 1.0,
+                                        0.25, t, p0, p1)[1]
+        for t0 in (260.0, 400.0, 600.0)
+            p = 3.0 * species.get_Psat(atmos.gas_dat["H2O"], t0) .* exp.(-(0:64) ./ 64)
+            t = foldl((t, i) -> lift(t, p[i], p[i+1]), 1:64; init=t0)
+            println("PATH ", t0, " ", lift(t0, p[1], p[end]) - t)
+            @test isapprox(lift(t0, p[1], p[end]), t; atol=1e-4)
+        end
+
+        @test AGNI.chemistry._sat_surf!(atmos)
+        x_sat = species.get_Psat(atmos.gas_dat["H2O"], 315.0) / atmos.p_boa
+        @test isapprox(atmos.gas_vmr["H2O"][end], x_sat; rtol=1e-6)
+        @test all(atmos.gas_cvmr[g] == atmos.gas_vmr[g] for g in ("H2O", "N2"))
+    end
+
     # A parcel of pure steam stays on the saturation curve. It is dry above the critical point,
     #    where the saturation pressure is undefined, and passes through it without a failure.
     #    Steam that is compressed above the saturation pressure has the gradient of the curve.
@@ -252,6 +271,8 @@ end
             for atmos in (a, b)
                 atmos.tmp .= 420.0 .* (atmos.p ./ atmos.p[end]) .^ 0.29
                 atmos.tmp[end-5] -= 25.0        # dry air is stable below this cell
+                atmos.gas_vmr["H2"] .= range(0.30, 0.45, length=16)
+                atmos.gas_vmr["CO2"] .= 0.75 .- atmos.gas_vmr["H2"]
                 atmosphere.set_tmpl_from_tmp!(atmos)
                 atmosphere.calc_layer_props!(atmos)
                 atmos.gas_cvmr["H2O"] .= range(0.05, 0.35, length=16)
@@ -371,7 +392,9 @@ end
         cold = _moist_column(Dict("H2O"=>0.01, "N2"=>0.99), 300.0, 1.0; p_top=1e-9)
         @test setpt.moist_adiabat!(cold)
         @test cold.tmp[1] == cold.tmp_floor
-        @test !setpt.moist_adiabat!(atmosphere.Atmos_t())
+        atmos = atmosphere.Atmos_t()
+        atmos.is_param = atmos.is_alloc = false
+        @test !setpt.moist_adiabat!(atmos)
     end
 
     # A solved column: the flux is constant with height, and the convecting layers follow the
