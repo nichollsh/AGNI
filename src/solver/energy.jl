@@ -415,6 +415,7 @@ module solve_energy
     Optional solver arguments:
     - `dx_min::Float64`                 minimum step size [K]
     - `dx_max::Float64`                 maximum step size [K]
+    - `dx_clip::Bool`                   apply `dx_max` to each level on its own? Otherwise scale the whole step
     - `tmp_pad::Float64`                padding around hard limits on temperature floor & ceiling values
     - `max_steps::Int64`                maximum number of solver steps
     - `max_runtime::Float64`            maximum runtime in wall-clock seconds
@@ -465,6 +466,7 @@ module solve_energy
                             conduct::Bool=true, latent::Bool=true, deep::Bool=true,
                             rainout::Bool=true, oceans::Bool=true,
                             dx_min::Float64=1e-7, dx_max::Float64=400.0,
+                            dx_clip::Bool=false,
                             tmp_pad::Float64 = 5.0,
                             max_steps::Int64=400, max_runtime::Float64=900.0,
                             fdc::Bool=true, fdo::Int64=2,
@@ -976,8 +978,13 @@ module solve_energy
 
             # Max step size
             #    limited by user requirement, without changing direction of dx vector
-            s_clip = min(1.0, dx_max / maximum(abs, x_dif))
-            x_dif *= s_clip
+            #    or level by level, which does change it but keeps small steps elsewhere
+            if dx_clip
+                clamp!(x_dif, -dx_max, dx_max)
+            else
+                s_clip = min(1.0, dx_max / maximum(abs, x_dif))
+                x_dif *= s_clip
+            end
 
             # Extrapolate step if on plateau.
             #    This acts to give the solver a 'nudge' in (hopefully) the right direction.

@@ -47,6 +47,7 @@ title = "Default"                       # Name for this configuration file
     solution_type   = 1                         # Solution type (see wiki).
     solver          = ""                        # Solver to use (see wiki).
     dx_max          = 200.0                     # Maximum step size [Kelvin], when using nonlinear solvers
+    dx_clip         = false                     # Apply dx_max to each level on its own?
     initial_state   = ["dry", "sat", "H2O"]     # Ordered list of requests describing the initial state of the atmosphere (see wiki).
     linesearch      = 0                         # Linesearch method to be used (0: None, 1: Golden, 2: Backtracking, 3: Non-monotone Armijo)
     easy_start      = false                     # Initially down-scale convective/condensation fluxes, if initial guess is poor.
