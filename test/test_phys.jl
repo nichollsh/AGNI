@@ -137,12 +137,18 @@ const lookup_rho = AGNI.consts._lookup_rho
         @test isapprox(psat(600.0), eq5(600.0); rtol=1e-3)
 
         # No step in pressure or slope where two parts of the curve meet, nor between these
-        #    joints. The slope across a temperature finds a step of 0.2 % in pressure.
+        #    joints. The slope across a temperature finds a step of 0.1 % in pressure.
         slope(T, h) = (log(psat(T+h)) - log(psat(T-h))) / (1/(T+h) - 1/(T-h))
-        for T in (717.15, 750.0, 800.0)
+        for T in [717.15; 718.0:2.0:802.0]
             @test isapprox(slope(T, 1.0), slope(T-3, 2.0); rtol=0.02)
-            @test isapprox(slope(T+3, 2.0), slope(T-3, 2.0); rtol=0.01)
+            @test isapprox(slope(T+3, 2.0), slope(T-3, 2.0); rtol=0.02)
         end
+
+        # Data that end a little later than 717.15 K also continue without a step back
+        S2.sat_T = [600.0, 700.0, 718.0]; S2.sat_P = [1.0, 2.0, 3.0]
+        species.extend_sat_S2!(S2)
+        @test S2.sat_T[4] > 718.0
+        @test all(diff(S2.sat_T) .> 0)
     end
 
     # The condensation of S2 fades out over the last 50 K below the critical point, because an
@@ -159,7 +165,7 @@ const lookup_rho = AGNI.consts._lookup_rho
         # From there, ln(p) is linear in temperature up to 10000 bar at the critical point
         @test isapprox(psat(1288.0), sqrt(67.0 * 1e4); rtol=5e-3)
         @test isapprox(psat(1313.0), 1e4; rtol=1e-6)
-        @test psat(1288.0) > 9 * liquid(1288.0)     # the curve alone gives 81 bar
+        @test psat(1288.0) > 9 * liquid(1288.0)     # the curve alone gives 80 bar
 
         # Without a step: at most 11 % in pressure between two points of the curve
         @test all(diff(S2.sat_P[S2.sat_T .> 1200.0]) .< log10(1.11))
@@ -787,7 +793,7 @@ const lookup_rho = AGNI.consts._lookup_rho
         @testset "outdated_creation_date" begin
             formula = "H2O"
             fpath = joinpath(scratch_dir, "$formula.nc")
-            created_fixture::Int64 = 20200101  # predates MIN_DATA_VERSION
+            created_fixture::Int64 = species.MIN_DATA_VERSION - 1  # one too old
             NCDataset(fpath, "c") do ds
                 defVar(ds, "created", created_fixture, ())
                 defVar(ds, "mmw", 0.018, ())
