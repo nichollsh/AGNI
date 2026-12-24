@@ -1,0 +1,338 @@
+using Test
+using AGNI
+using Logging
+using LoggingExtras
+using Random
+
+# Moist convection, from `src/phys/moist.jl` and the option `mlt_moist` of `convection!`:
+#    a rising parcel conserves energy and H2O, it is dry until it saturates, and its water,
+#    velocity and flux match an independent calculation. The option does nothing when off.
+
+ROOT_DIR = abspath(joinpath(dirname(abspath(@__FILE__)), "../"))
+OUT_DIR  = joinpath(ROOT_DIR, "out/")
+
+const R_GAS  = AGNI.consts.R_gas
+const lift_parcel = AGNI.moist.lift_parcel
+const T_CRIT = 647.096     # critical point of H2O [K]
+
+# Gas mixtures: mole fractions, temperature [K] and pressure [bar] of the lowest cell
+const MIXTURES = Dict(
+    "steam in N2"               => (Dict("H2O"=>0.08, "N2"=>0.92), 315.0, 1.0),
+    "steam in H2 and CO2"       => (Dict("H2O"=>0.25, "H2"=>0.45, "CO2"=>0.3), 420.0, 10.0),
+    "steam in H2 and CO2, hot"  => (Dict("H2O"=>0.45, "H2"=>0.25, "CO2"=>0.3), 500.0, 40.0),
+)
+
+# Allocated grey-gas column, which needs no spectral files
+function _moist_column(mix::Dict, tmp_surf::Float64, p_surf::Float64;
+                        nlev::Int=50, p_top::Float64=1e-3, mlt_moist::Bool=true, s0::Float64=500.0, kwargs...)
+    atmos = atmosphere.Atmos_t()
+    atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, "greygas",
+                        s0, 1.0, 0.0, 60.0, tmp_surf, 10.0, 6.37e6,
+                        nlev, p_surf, p_top, mix, "";
+                        condensates=["H2O"], real_gas=false, thermo_functions=true,
+                        mlt_moist=mlt_moist, kwargs...) || error("Failed to setup atmosphere")
+    atmosphere.allocate!(atmos, ""; check_safe_gas=false) || error("Failed to allocate")
+    return atmos
+end
+
+# Molar heat capacity of the dry gases [J mol-1 K-1], for mole fractions `mix`
+function _cp_dry(gases::Dict, mix::Dict, t::Float64)
+    dry = [g for g in keys(mix) if g != "H2O"]
+    return sum(mix[g] * species.get_Cp(gases[g], t) * gases[g].mmw for g in dry) /
+            sum(mix[g] for g in dry)
+end
+
+# Dry gradient of a mixture with mole fraction `x` of vapour, and any amounts `x_dry`
+function _dry_gradient(vap, dry, x_dry, x, t)
+    cp = x*species.get_Cp(vap, t)*vap.mmw
+    for (gas, xg) in zip(dry, x_dry)
+        xg > 0 && (cp += (1-x)*xg/sum(x_dry)*species.get_Cp(gas, t)*gas.mmw)
+    end
+    return R_GAS / cp
+end
+
+# Temperature of a parcel at the pressures `p_out` [Pa, descending], from energy and H2O budgets
+#    in small steps, for one mole of dry gas and `r` moles of vapour. No slope of the saturation
+#    curve enters. The keywords make wrong budgets: heat of condensation [J mol-1], kept rain.
+function _budget_path(gases::Dict, mix::Dict, t0::Float64, p0::Float64, p_out::Array;
+                        L_scale::Float64=1.0, L_const::Float64=NaN, retain::Bool=false,
+                        dlnp::Float64=2e-3)
+    h2o  = gases["H2O"]
+    r0   = mix["H2O"] / (1 - mix["H2O"])
+    heat(t) = L_scale * (isnan(L_const) ? species.get_Lv(h2o, t) * h2o.mmw : L_const)
+    # moles of vapour, at saturation or all of the water
+    function vapour(t, p)
+        ps = species.get_Psat(h2o, t)
+        return ps >= p ? r0 : min(r0, ps/(p - ps))
+    end
+    t = t0; p = p0; out = Float64[]
+    for p1 in p_out
+        n = max(1, ceil(Int, log(p/p1)/dlnp)); h = log(p/p1)/n
+        for _ in 1:n
+            p_new = p*exp(-h); r = vapour(t, p)
+            # imbalance of a step to t_new [J], centred on the middle of the step
+            function imbalance(t_new)
+                r_new = vapour(t_new, p_new); tm = (t + t_new)/2; rm = (r + r_new)/2
+                cp = _cp_dry(gases, mix, tm) + rm*species.get_Cp(h2o, tm)*h2o.mmw +
+                        (retain ? (r0 - rm)*75.3 : 0.0)
+                return cp*(t_new - t) + heat(tm)*(r_new - r) + (1 + rm)*R_GAS*tm*h
+            end
+            lo, hi = t*exp(-h), t   # bisection
+            for _ in 1:50
+                mid = (lo + hi)/2
+                imbalance(mid) > 0 ? (hi = mid) : (lo = mid)
+            end
+            t = (lo + hi)/2; p = p_new
+        end
+        push!(out, t)
+    end
+    return out
+end
+
+# Gradient that `convection!` used at edge i, from the velocity which it stored. This also
+#    returns the gradient that the flux needs to be positive.
+function _used_gradient(atmos, i::Int)
+    m1, m2 = atmos.layer_σ[i-1], atmos.layer_σ[i]
+    Hp = (atmos.layer_Hp[i]*m2 + atmos.layer_Hp[i-1]*m1) / (m1+m2)
+    ∇_pr = log(atmos.tmp[i-1]/atmos.tmp[i]) / log(atmos.p[i-1]/atmos.p[i])
+    return ∇_pr - (atmos.w_conv[i]/atmos.λ_conv[i])^2 * Hp / atmos.gl[i]
+end
+
+# T(p) of the convection scheme alone. Each cell takes the temperature at which its edge
+#    is neutral, from the bottom upwards.
+function _neutral_profile!(atmos, t_bot::Float64)
+    fill!(atmos.tmp, t_bot)
+    for i in atmos.nlev_c:-1:2
+        for scale in (0.5, 0.999, 0.9999)
+            atmos.tmp[1:i-1] .= atmos.tmp[i-1] * scale   # unstable edge
+            atmosphere.set_tmpl_from_tmp!(atmos)
+            atmosphere.calc_layer_props!(atmos)
+            energy.convection!(atmos) || error("Convection failed")
+            atmos.mask_c[i] || error("Edge $i is stable")
+            atmos.tmp[1:i-1] .= atmos.tmp[i] *
+                                    exp(_used_gradient(atmos, i) * log(atmos.p[i-1]/atmos.p[i]))
+        end
+    end
+    return atmos.tmp
+end
+
+@testset "moist" begin
+
+    # A column that is neutral to moist convection follows the budget of a rising parcel within
+    #    1 K at each level, at two resolutions. The paths are dry at first, and they cross the
+    #    melting point. Wrong budgets must miss by more than 1 K.
+    @testset "neutral_profile_closes_energy_and_water_budgets" begin
+        for (name, (mix, t_bot, p_surf)) in MIXTURES, nlev in (50, 75)
+            atmos = _moist_column(mix, t_bot, p_surf; nlev=nlev)
+            tmp = _neutral_profile!(atmos, t_bot)
+            path(; kw...) = reverse(_budget_path(atmos.gas_dat, mix, t_bot, atmos.p[end],
+                                                    reverse(atmos.p); kw...))
+            worst(t) = maximum(abs, t .- tmp)
+
+            err = worst(path())
+            @test err < 1.0
+            @test tmp[1] < 273.0 < t_bot
+            nlev == 50 || continue
+            @test worst(path(L_scale=0.0)) > 20.0          # dry
+            @test worst(path(L_const=45.05e3)) > 1.0       # latent heat fixed at 0 C
+            @test worst(path(retain=true)) > 1.0           # rain stays in the parcel
+        end
+    end
+
+    # The gradient of a saturated parcel is that of its budget over a short path, for steam
+    #    that is not ideal. The square of L/(R T), as in the ideal formula, is wrong by over 5%.
+    @testset "saturated_gradient_uses_slope_of_saturation_curve" begin
+        mix = MIXTURES["steam in H2 and CO2, hot"][1]
+        atmos = _moist_column(mix, 500.0, 40.0; nlev=16)
+        h2o = atmos.gas_dat["H2O"]
+        dry = [atmos.gas_dat["H2"], atmos.gas_dat["CO2"]]
+        for t in (260.05, 350.05, 500.05, 600.05)
+            p = species.get_Psat(h2o, t) / 0.4
+            ∇, f = AGNI.moist.saturated_gradient(h2o, dry, [mix["H2"], mix["CO2"]], t, p)
+            p_out = [p*exp(-1e-4)]
+            ∇_ref = 1e4 * log(t / _budget_path(atmos.gas_dat, mix, t, p, p_out; dlnp=1e-4)[1])
+            @test isapprox(∇, ∇_ref; rtol=1e-3)
+
+            # same formula, with the slope of an ideal vapour
+            cp = 0.6*_cp_dry(atmos.gas_dat, mix, t) + 0.4*species.get_Cp(h2o, t)*h2o.mmw
+            β  = species.get_Lv(h2o, t) * h2o.mmw / (R_GAS * t)
+            ∇_ideal = (0.6 + 0.4*β) / (0.6*cp/R_GAS + 0.4*β^2)
+            t > 400 && @test ∇_ideal > 1.05*∇_ref
+
+            # heat carried by a saturated parcel: C dT + L dx/(1-x) at constant pressure
+            x(tt) = species.get_Psat(h2o, tt) / p
+            dxdt = (x(t + 0.02) - x(t - 0.02)) / 0.04
+            @test isapprox(f, 1 + species.get_Lv(h2o, t)*h2o.mmw*dxdt/(0.6*cp); rtol=1e-3)
+            @test f > 2.0
+        end
+    end
+
+    # A parcel of pure steam stays on the saturation curve. It is dry above the critical point,
+    #    where the saturation pressure is undefined, and passes through it without a failure.
+    #    Steam that is compressed above the saturation pressure has the gradient of the curve.
+    @testset "pure_steam_follows_the_saturation_curve" begin
+        atmos = _moist_column(Dict("H2O"=>0.5, "N2"=>0.5), 400.0, 1.0; nlev=16)
+        h2o = atmos.gas_dat["H2O"]
+        dry = [atmos.gas_dat["N2"]]
+        for (t0, p0, p1) in ((400.0, species.get_Psat(h2o, 400.0), 1e5), (660.0, 240e5, 150e5))
+            t1, f = lift_parcel(h2o, dry, [0.0], 1.0, 0.24, t0, p0, p1)
+            @test isapprox(species.get_Psat(h2o, t1), p1; rtol=5e-3)
+            @test 1.0 < f <= AGNI.moist.FLUX_FAC_MAX
+        end
+        t1, f = lift_parcel(h2o, dry, [0.0], 1.0, 0.24, 600.0, 500e5, 450e5)
+        dlnp = log(species.get_Psat(h2o, 600.0) / species.get_Psat(h2o, t1))
+        @test isapprox(dlnp, log(500/450); rtol=1e-2)
+        t1, f = lift_parcel(h2o, dry, [0.0], 1.0, 0.24, 800.0, 240e5, 150e5)
+        @test isapprox(t1, 800.0 * (150/240)^0.24; rtol=1e-12)
+        @test isapprox(f, 1.0; atol=1e-15)
+    end
+
+    # The solver needs a gradient that is continuous in temperature. The saturation table is
+    #    linear between points at 0.1 K, so its local slope is a staircase.
+    @testset "saturated_gradient_is_continuous" begin
+        atmos = _moist_column(Dict("H2O"=>0.5, "N2"=>0.5), 400.0, 1.0; nlev=16)
+        ∇ = [AGNI.moist.saturated_gradient(atmos.gas_dat["H2O"], [atmos.gas_dat["N2"]],
+                                            [1.0], t, 10e5)[1] for t in 380.0:0.02:382.0]
+        @test maximum(abs, diff(∇)) < 1.2 * abs(∇[end] - ∇[1]) / (length(∇) - 1)
+    end
+
+    # Random parcels, from ice to steam above the critical point. Condensation only warms a
+    #    parcel, and only where the dry parcel is saturated. The end of a path does not depend
+    #    on a stop half way.
+    @testset "random_parcels_are_warmed_only_by_condensation" begin
+        rng = MersenneTwister(82)
+        atmos = _moist_column(Dict("H2O"=>0.5, "N2"=>0.2, "H2"=>0.2, "CO2"=>0.1), 400.0, 1.0;
+                                nlev=16)
+        h2o = atmos.gas_dat["H2O"]
+        dry = [atmos.gas_dat[g] for g in ("N2", "H2", "CO2")]
+        n_wet = 0; ok = true; worst = 0.0
+        for k in 1:1000
+            t0 = 150.0 + 800.0*rand(rng); p0 = 10.0^(1.0 + 7.5*rand(rng))
+            pm = p0 * (0.8 + 0.2*rand(rng)); p1 = pm * (0.8 + 0.2*rand(rng))
+            x0 = rand(rng, (0.0, 1e-6, 1.0, rand(rng)))
+            x0 = min(x0, species.get_Psat(h2o, t0)/p0)
+            xd = x0 < 1.0 ? rand(rng, 3) : zeros(3)
+            ∇_dry = _dry_gradient(h2o, dry, xd, x0, t0)
+            lift(t, p, x, p_end) = lift_parcel(h2o, dry, xd, x, ∇_dry, t, p, p_end)
+            t1, f = lift(t0, p0, x0, p1)
+            t_dry = t0 * (p1/p0)^∇_dry
+            wet = x0*p1 > species.get_Psat(h2o, t_dry)
+            ok &= isfinite(t1) && (t1 < t0) && (1.0 <= f <= AGNI.moist.FLUX_FAC_MAX)
+            #    (the heat capacity varies along the moist path, which is worth up to 0.2 K)
+            ok &= wet ? (t1 > t_dry - 0.2) : isapprox(t1, t_dry; rtol=1e-12) && (f < 1 + 1e-12)
+            tm = lift(t0, p0, x0, pm)[1]
+            xm = min(x0, species.get_Psat(h2o, tm)/pm)
+            worst = max(worst, abs(lift(tm, pm, xm, p1)[1] - t1))
+            n_wet += wet
+        end
+        @test ok
+        @test worst < 0.05
+        @test 100 < n_wet < 900   # both branches are sampled
+    end
+
+    # Velocity and flux of `convection!` against a calculation by hand from the dry scheme:
+    #    w ~ s^(1/2) and F ~ f s^(3/2), where s is the excess of the gradient over neutral.
+    #    The water at the ground, in the parcel, and in the cell are all different.
+    @testset "convection_flux_matches_calculation_by_hand" begin
+        mix = MIXTURES["steam in H2 and CO2"][1]
+        for coldtrap in (true, false)
+            a, b = [_moist_column(mix, 420.0, 10.0; nlev=16, p_top=2.0, mlt_moist=m,
+                                    coldtrap=coldtrap, Kzz_type=3) for m in (true, false)]
+            for atmos in (a, b)
+                atmos.tmp .= 420.0 .* (atmos.p ./ atmos.p[end]) .^ 0.29
+                atmos.tmp[end-5] -= 25.0        # dry air is stable below this cell
+                atmosphere.set_tmpl_from_tmp!(atmos)
+                atmosphere.calc_layer_props!(atmos)
+                atmos.gas_cvmr["H2O"] .= range(0.05, 0.35, length=16)
+                atmos.gas_cvmr["H2O"][end-2] = 0.5
+                @test energy.convection!(atmos)
+            end
+
+            h2o = a.gas_dat["H2O"]
+            dry = [a.gas_dat["H2"], a.gas_dat["CO2"]]
+            x_low = a.gas_cvmr["H2O"][end]
+            n_wet = 0
+            for i in 16:-1:2
+                x_sat = species.get_Psat(h2o, a.tmp[i]) / a.p[i]
+                x_low = coldtrap ? min(x_low, x_sat) : x_sat
+                b.mask_c[i] || continue
+                lnp   = log(a.p[i]/a.p[i-1])
+                ∇_pr  = log(a.tmp[i]/a.tmp[i-1]) / lnp
+                s_dry = ∇_pr - _used_gradient(b, i)
+                t1, f = lift_parcel(h2o, dry, [a.gas_vmr["H2"][i], a.gas_vmr["CO2"][i]],
+                                    min(x_low, a.gas_cvmr["H2O"][i]), ∇_pr - s_dry,
+                                    a.tmp[i], a.p[i], a.p[i-1])
+                s = max(0.0, ∇_pr - log(a.tmp[i]/t1)/lnp)
+                @test isapprox(a.w_conv[i], b.w_conv[i]*(s/s_dry)^0.5; rtol=1e-6)
+                @test isapprox(a.flux_cdry[i], b.flux_cdry[i]*f*(s/s_dry)^1.5; rtol=1e-6)
+                @test isapprox(a.Kzz[i], b.Kzz[i]*(s/s_dry)^0.5; rtol=1e-6)
+                n_wet += f > 1.5
+            end
+            @test n_wet > 5
+        end
+    end
+
+    # The option changes nothing, to the last bit, where water does not condense
+    @testset "no_condensation_is_dry" begin
+        mix = MIXTURES["steam in H2 and CO2"][1]
+        run(; tmp=420.0, kwargs...) = begin
+            atmos = _moist_column(mix, tmp, 10.0; nlev=16, kwargs...)
+            atmos.tmp .= tmp .* (atmos.p ./ atmos.p[end]) .^ 0.31
+            tmp > 647.1 && clamp!(atmos.tmp, 648.0, Inf)
+            atmosphere.set_tmpl_from_tmp!(atmos)
+            atmosphere.calc_layer_props!(atmos)
+            energy.convection!(atmos)
+            (atmos.flux_cdry, atmos.w_conv, atmos.Kzz)
+        end
+        @test run(tmp=2000.0) == run(tmp=2000.0, mlt_moist=false)
+        @test run() != run(mlt_moist=false)
+        @test _moist_column(mix, 420.0, 10.0; nlev=16, mlt_moist=false).mlt_moist == false
+        @test atmosphere.CFG_mlt_moist == false
+    end
+
+    # Settings which cannot be combined are rejected
+    @testset "rejects_incompatible_settings" begin
+        mix = MIXTURES["steam in N2"][1]
+        @test_throws ErrorException _moist_column(mix, 315.0, 1.0; nlev=16, mlt_criterion='l')
+        @test_throws ErrorException _moist_column(mix, 315.0, 1.0; nlev=16, demixing=true)
+        atmos = _moist_column(mix, 315.0, 1.0; nlev=16)
+        opts = (sol_type=1, conduct=false, modplot=0, save_frames=false, max_steps=1)
+        @test !solver.solve_energy!(atmos; latent=true, rainout=true, opts...)
+        @test !solver.solve_energy!(atmos; latent=false, rainout=false, opts...)
+        @test !atmos.is_solved
+
+        # from a configuration file: the last case is only rejected if the option reaches setup!
+        cfg = AGNI.open_config(joinpath(ROOT_DIR, "res/config/physics/greygas.toml"))
+        cfg["physics"]["convection_moist"] = true
+        for (rainout, latent, crit) in ((true, true, "s"), (false, false, "s"), (true, false, "l"))
+            cfg["physics"]["rainout"] = rainout
+            cfg["physics"]["latent_heat"] = latent
+            cfg["physics"]["convection_crit"] = crit
+            @test !AGNI.run_from_config(cfg)
+        end
+    end
+
+    # A solved column: the flux is constant with height, and the convecting layers follow the
+    #    budget of a rising parcel. The start is a dry adiabat, which is 100 K colder.
+    @testset "solved_column_follows_the_moist_budget" begin
+        mix, t_surf, p_surf = MIXTURES["steam in H2 and CO2"]
+        atmos = _moist_column(mix, t_surf, p_surf; nlev=30, s0=0.0, p_top=1e-4,
+                                κ_grey_lw=1e-2, κ_grey_sw=1e-7)
+        setpt.dry_adiabat!(atmos)
+        setpt.stratosphere!(atmos, 200.0)
+        atmosphere.set_tmpl_from_tmp!(atmos)
+        @test solver.solve_energy!(atmos; sol_type=1, latent=false, rainout=true, conduct=false,
+                                    deep=false, oceans=false, modplot=0, save_frames=false,
+                                    dx_max=30.0, fd_rel=1e-7, fd_abs=1e-8, max_steps=60,
+                                    conv_atol=1e-2, conv_rtol=1e-4)
+        @test maximum(atmos.flux_tot) - minimum(atmos.flux_tot) < 1.0
+        top = findfirst(atmos.p .> 1e3)     # cells top to bot convect
+        bot = top + findfirst(.!atmos.mask_c[top:end]) - 2
+        @test atmos.p[bot] > 100 * atmos.p[top]
+        path = reverse(_budget_path(atmos.gas_dat, mix, atmos.tmp[bot], atmos.p[bot],
+                                    reverse(atmos.p[top:bot])))
+        @test maximum(abs, atmos.tmp[top:bot] .- path) < 1.0
+        @test maximum(atmos.flux_cdry) > 0.3 * atmos.flux_tot[1]
+    end
+
+end
