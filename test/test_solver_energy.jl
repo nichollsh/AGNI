@@ -452,14 +452,29 @@ end
     # The limit on the step scales the whole step, or with `dx_clip` only the levels that
     #    exceed it. The solution of a dry column must not depend on this choice.
     @testset "dx_clip_limits_the_step_of_each_level" begin
-        one = (sol_type=1, ls_method=0, max_steps=1)
-        tmp0 = copy(_cheap_atmos().tmp)
-        dx   = _solve(; one..., dx_max=1e4)[2] .- tmp0
-        lim  = sum(extrema(abs, dx)) / 2      # some levels exceed this
-        @test isapprox(_solve(; one..., dx_max=lim)[2],
-                        tmp0 .+ dx .* lim ./ maximum(abs, dx); atol=1e-6)
-        @test isapprox(_solve(; one..., dx_max=lim, dx_clip=true)[2],
-                        tmp0 .+ clamp.(dx, -lim, lim); atol=1e-6)
+
+        # first step from an isothermal column
+        function _step(t0; kw...)
+            atmos = _cheap_atmos()
+            atmos.tmp .= t0
+            atmosphere.set_tmpl_from_tmp!(atmos)
+            SE.solve_energy!(atmos; sol_type=1, solve_kw..., max_steps=1, kw...)
+            return atmos.tmp .- t0
+        end
+
+        # one start is too hot (negative steps), the other is too cold
+        for t0 in (500.0, 200.0)
+            dx  = _step(t0; ls_method=0, dx_max=1e4)
+            lim = 0.7 * maximum(abs, dx)
+            clipped = clamp.(dx, -lim, lim)
+            @test isapprox(_step(t0; ls_method=0, dx_max=lim), dx .* 0.7; atol=1e-6)
+            @test isapprox(_step(t0; ls_method=0, dx_max=lim, dx_clip=true), clipped; atol=1e-6)
+
+            # the linesearch scales the limited step by one factor for all levels
+            fac = _step(t0; ls_method=1, dx_max=lim, dx_clip=true) ./ clipped
+            @test 0.0 < minimum(fac) <= maximum(fac) < 0.999
+            @test isapprox(minimum(fac), maximum(fac); atol=1e-6)
+        end
 
         for ls in (1, 3)
             ok_s, tmp_s, _, _ = _solve(sol_type=1, ls_method=ls, dx_max=35.0)
