@@ -436,7 +436,7 @@ module species
     """
     function extend_sat_S2!(gas::Gas_t)
         gas.T_crit = 1313.0     # critical point of sulfur, Rau et al. (1973)
-        t_new = collect(717.5:0.5:gas.T_crit)
+        t_new = filter(>(last(gas.sat_T)), 717.5:0.5:gas.T_crit)
         append!(gas.sat_T, t_new)
         append!(gas.sat_P, log10.(_psat_S2_liquid.(t_new)))
         return nothing
