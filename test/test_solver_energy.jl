@@ -271,7 +271,7 @@ end
         for (kw, msg) in (((method=4,),           "Invalid solver method"),
                           ((ls_memory=0,),        "Invalid linesearch memory"),
                           ((broyden_refresh=-1,), "Invalid Broyden refresh"),
-                          ((fd_rel=-1e-4,), "Invalid finite-difference width"),
+                          ((fd_rel=-1e-6,), "Invalid finite-difference width"),
                           ((fd_rel=0.0, fd_abs=0.0), "Invalid finite-difference width"),
                           ((fd_abs=NaN,), "Invalid finite-difference width"),
                           ((fd_rel=Inf,), "Invalid finite-difference width"))

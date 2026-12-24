@@ -24,12 +24,13 @@ const MIXTURES = Dict(
 
 # Allocated grey-gas column, which needs no spectral files
 function _moist_column(mix::Dict, tmp_surf::Float64, p_surf::Float64;
-                        nlev::Int=50, p_top::Float64=1e-3, mlt_moist::Bool=true, s0::Float64=500.0, kwargs...)
+                        nlev::Int=50, p_top::Float64=1e-3, mlt_moist::Bool=true, s0::Float64=500.0,
+                        condensates::Array{String,1}=["H2O"], kwargs...)
     atmos = atmosphere.Atmos_t()
     atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, "greygas",
                         s0, 1.0, 0.0, 60.0, tmp_surf, 10.0, 6.37e6,
                         nlev, p_surf, p_top, mix, "";
-                        condensates=["H2O"], real_gas=false, thermo_functions=true,
+                        condensates=condensates, real_gas=false, thermo_functions=true,
                         mlt_moist=mlt_moist, kwargs...) || error("Failed to setup atmosphere")
     atmosphere.allocate!(atmos, ""; check_safe_gas=false) || error("Failed to allocate")
     return atmos
@@ -182,6 +183,12 @@ end
         t1, f = lift_parcel(h2o, dry, [0.0], 1.0, 0.24, 600.0, 500e5, 450e5)
         dlnp = log(species.get_Psat(h2o, 600.0) / species.get_Psat(h2o, t1))
         @test isapprox(dlnp, log(500/450); rtol=1e-2)
+        #    (a saturation pressure above the total pressure counts as pure steam)
+        slope = log(451/449) / log(species.get_Psat(h2o, 451.0) / species.get_Psat(h2o, 449.0))
+        ∇, f = AGNI.moist.saturated_gradient(h2o, dry, [1.0], 450.0,
+                                                0.9*species.get_Psat(h2o, 450.0))
+        @test isapprox(∇, slope; rtol=1e-3)
+        @test isapprox(f, 1000.0; rtol=1e-12)
         t1, f = lift_parcel(h2o, dry, [0.0], 1.0, 0.24, 800.0, 240e5, 150e5)
         @test isapprox(t1, 800.0 * (150/240)^0.24; rtol=1e-12)
         @test isapprox(f, 1.0; atol=1e-15)
@@ -205,7 +212,7 @@ end
                                 nlev=16)
         h2o = atmos.gas_dat["H2O"]
         dry = [atmos.gas_dat[g] for g in ("N2", "H2", "CO2")]
-        n_wet = 0; ok = true; worst = 0.0
+        n_wet = 0; ok = true; worst = 0.0; worst_f = 0.0
         for k in 1:1000
             t0 = 150.0 + 800.0*rand(rng); p0 = 10.0^(1.0 + 7.5*rand(rng))
             pm = p0 * (0.8 + 0.2*rand(rng)); p1 = pm * (0.8 + 0.2*rand(rng))
@@ -220,13 +227,17 @@ end
             ok &= isfinite(t1) && (t1 < t0) && (1.0 <= f <= AGNI.moist.FLUX_FAC_MAX)
             #    (the heat capacity varies along the moist path, which is worth up to 0.2 K)
             ok &= wet ? (t1 > t_dry - 0.2) : isapprox(t1, t_dry; rtol=1e-12) && (f < 1 + 1e-12)
-            tm = lift(t0, p0, x0, pm)[1]
-            xm = min(x0, species.get_Psat(h2o, tm)/pm)
-            worst = max(worst, abs(lift(tm, pm, xm, p1)[1] - t1))
+            tm, fa = lift(t0, p0, x0, pm)
+            tb, fb = lift(tm, pm, min(x0, species.get_Psat(h2o, tm)/pm), p1)
+            worst = max(worst, abs(tb - t1))
+            #    (the flux factor is the mean over the path, of which a part can be dry)
+            f_mean = (fa*log(p0/pm) + fb*log(pm/p1)) / log(p0/p1)
+            worst_f = max(worst_f, abs(f_mean/f - 1.0))
             n_wet += wet
         end
         @test ok
         @test worst < 0.05
+        @test worst_f < 0.01
         @test 100 < n_wet < 900   # both branches are sampled
     end
 
@@ -244,7 +255,7 @@ end
                 atmosphere.set_tmpl_from_tmp!(atmos)
                 atmosphere.calc_layer_props!(atmos)
                 atmos.gas_cvmr["H2O"] .= range(0.05, 0.35, length=16)
-                atmos.gas_cvmr["H2O"][end-2] = 0.5
+                atmos.gas_cvmr["H2O"][end-2:end] .= [0.5, 0.35, 0.2]
                 @test energy.convection!(atmos)
             end
 
@@ -286,6 +297,7 @@ end
         end
         @test run(tmp=2000.0) == run(tmp=2000.0, mlt_moist=false)
         @test run() != run(mlt_moist=false)
+        @test run(condensates=String[]) == run(condensates=String[], mlt_moist=false)
         @test _moist_column(mix, 420.0, 10.0; nlev=16, mlt_moist=false).mlt_moist == false
         @test atmosphere.CFG_mlt_moist == false
     end
@@ -301,14 +313,23 @@ end
         @test !solver.solve_energy!(atmos; latent=false, rainout=false, opts...)
         @test !atmos.is_solved
 
-        # from a configuration file: the last case is only rejected if the option reaches setup!
+        # from a configuration file: the first two cases are rejected there, the third by
+        #    `setup!`, and the last one is accepted
         cfg = AGNI.open_config(joinpath(ROOT_DIR, "res/config/physics/greygas.toml"))
         cfg["physics"]["convection_moist"] = true
-        for (rainout, latent, crit) in ((true, true, "s"), (false, false, "s"), (true, false, "l"))
+        for (rainout, latent, crit, msg) in ((true, true, "s", "`convection_moist` requires"),
+                                             (false, false, "s", "`convection_moist` requires"),
+                                             (true, false, "l", "Moist convection requires"),
+                                             (true, false, "s", ""))
             cfg["physics"]["rainout"] = rainout
             cfg["physics"]["latent_heat"] = latent
             cfg["physics"]["convection_crit"] = crit
-            @test !AGNI.run_from_config(cfg)
+            logs, solved = Test.collect_test_logs() do
+                AGNI.run_from_config(cfg)
+            end
+            found = filter(l -> occursin(r"convection_moist|Moist convection", string(l.message)), logs)
+            @test isempty(msg) ? isempty(found) : occursin(msg, string(only(found).message))
+            @test isempty(msg) || !solved
         end
     end
 
