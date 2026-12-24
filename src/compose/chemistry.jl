@@ -336,6 +336,13 @@ module chemistry
                 continue
             end
 
+            # hottest layer in which rain can evaporate
+            #     S2 rain ends where its condensation starts to fade out
+            tmp_rain = atmos.gas_dat[c].T_crit
+            if c == "S2"
+                tmp_rain = min(tmp_rain, species.TMP_FADE_S2)
+            end
+
             # loop from top down (rain always goes downwards)
             for j in 1:atmos.nlev_c
 
@@ -355,7 +362,7 @@ module chemistry
                 end
 
                 # exit loop if supercritical, because then condensate mixes miscibly
-                if atmos.tmp[j] >= atmos.gas_dat[c].T_crit
+                if atmos.tmp[j] >= tmp_rain
                     atmos.cond_accum[c] = 0.0
                     break
                 end
