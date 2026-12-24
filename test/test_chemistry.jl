@@ -606,8 +606,7 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
 
 
     # -------------
-    # Test where rain stops to evaporate: S2 rain at 1263 K, where the condensation of S2
-    # starts to fade out, and the rain of other gases at their critical point
+    # Test where rain stops to evaporate: S2 at 1263 K, other gases at their critical point
     # -------------
     @testset "sat_aloft_rain_ends_in_hot_layers" begin
         for (gas, tmp_cloud, tmp_deep, evaporates) in [

@@ -136,10 +136,10 @@ const lookup_rho = AGNI.consts._lookup_rho
         @test isapprox(psat(300.0), exp(27.0 - 18500/300); rtol=1e-3)
         @test isapprox(psat(600.0), eq5(600.0); rtol=1e-3)
 
-        # No step in pressure or slope where two parts of the curve meet. The slope across
-        #    the joint finds a step of 0.2 % in pressure.
+        # No step in pressure or slope where two parts of the curve meet, nor between these
+        #    joints. The slope across a temperature finds a step of 0.2 % in pressure.
         slope(T, h) = (log(psat(T+h)) - log(psat(T-h))) / (1/(T+h) - 1/(T-h))
-        for T in (717.15, 800.0)
+        for T in (717.15, 750.0, 800.0)
             @test isapprox(slope(T, 1.0), slope(T-3, 2.0); rtol=0.02)
             @test isapprox(slope(T+3, 2.0), slope(T-3, 2.0); rtol=0.01)
         end
