@@ -270,7 +270,11 @@ end
         #    must be non-negative
         for (kw, msg) in (((method=4,),           "Invalid solver method"),
                           ((ls_memory=0,),        "Invalid linesearch memory"),
-                          ((broyden_refresh=-1,), "Invalid Broyden refresh"))
+                          ((broyden_refresh=-1,), "Invalid Broyden refresh"),
+                          ((fd_rel=-1e-4,), "Invalid finite-difference width"),
+                          ((fd_rel=0.0, fd_abs=0.0), "Invalid finite-difference width"),
+                          ((fd_abs=NaN,), "Invalid finite-difference width"),
+                          ((fd_rel=Inf,), "Invalid finite-difference width"))
             atmos_bad = _cheap_atmos()
             logs, converged = Test.collect_test_logs() do
                 SE.solve_energy!(atmos_bad; sol_type=1, max_steps=2, modplot=0,

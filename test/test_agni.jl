@@ -512,22 +512,24 @@ end
     end
 end
 
+# Configuration that runs the solver, with any optional keys of `execution`
+function _solver_cfg(; options...)
+    cfg = _minimal_greygas_cfg()
+    # tight tolerances, so that the solver takes several steps after the first
+    merge!(cfg["execution"], Dict("max_steps" => 100, "max_runtime" => 300.0,
+                                  "dx_max" => 100.0, "linesearch" => 3,
+                                  "easy_start" => false, "perturb_all" => true,
+                                  "converge_atol" => 1e-3, "converge_rtol" => 1e-4))
+    cfg["plots"]["at_runtime"] = false
+    merge!(cfg["execution"], Dict(string(k) => v for (k, v) in options))
+    return cfg
+end
+
 # The optional `execution.broyden` key must reach the solver: when enabled, solver steps
 #    using a Broyden-updated Jacobian (flag `Br`) appear in the log; when absent, as in
 #    older configuration files, none appear. The removed `jacobinewton` solver (a duplicate
 #    of Gauss-Newton) must now be rejected as an invalid solver.
 @testset "agni_from_config_broyden_and_solver_names" begin
-    function _solver_cfg(; broyden=nothing)
-        cfg = _minimal_greygas_cfg()
-        # tight tolerances, so that the solver takes several steps after the first
-        merge!(cfg["execution"], Dict("max_steps" => 100, "max_runtime" => 300.0,
-                                      "dx_max" => 100.0, "linesearch" => 3,
-                                      "easy_start" => false, "perturb_all" => true,
-                                      "converge_atol" => 1e-3, "converge_rtol" => 1e-4))
-        cfg["plots"]["at_runtime"] = false
-        isnothing(broyden) || (cfg["execution"]["broyden"] = broyden)
-        return cfg
-    end
     has_broyden_flag(msgs) = any(occursin(r"(\s|-)Br(-|\s|$)", m) for m in msgs)
 
     # enabled: run succeeds, and Broyden steps were taken
@@ -552,6 +554,20 @@ end
     end
     @test ok_j == false
     @test any(occursin("Invalid solver", l.message) for l in logs_j if l.level == Logging.Warn)
+end
+
+# The optional `execution.fd_rel` and `execution.fd_abs` keys must reach the solver, each as
+#    its own argument: an invalid pair is rejected with a warning which states both values.
+#    A valid narrow pair must be accepted.
+@testset "agni_from_config_finite_difference_width" begin
+    logs, ok = Test.collect_test_logs() do
+        AGNI.run_from_config(_solver_cfg(fd_rel=-1, fd_abs=2.0))
+    end
+    @test !ok
+    @test any(occursin("Invalid finite-difference width (-1.0, 2.0)", string(l.message))
+                                                                                for l in logs)
+
+    @test AGNI.run_from_config(_solver_cfg(fd_rel=1e-7, fd_abs=1e-8))
 end
 
 @testset "agni_main" begin
