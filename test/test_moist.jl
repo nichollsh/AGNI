@@ -91,7 +91,7 @@ end
 function _neutral_profile!(atmos, mix::Dict, t_bot::Float64)
     fill!(atmos.tmp, t_bot)
     for i in atmos.nlev_c:-1:2
-        for scale in (0.5, 0.999, 0.9999)
+        for scale in (0.8, 0.999, 0.9999)
             atmos.tmp[1:i-1] .= atmos.tmp[i-1] * scale   # unstable edge
             x = min(atmos.gas_vmr["H2O"][i],
                         species.get_Psat(atmos.gas_dat["H2O"], atmos.tmp[i-1]) / atmos.p[i-1])
