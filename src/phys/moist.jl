@@ -13,6 +13,7 @@ module moist
 
     # Constants
     const SLOPE_DT::Float64    = 1.0     # half-width for the slope of the saturation curve [K]
+    const TMP_MIN::Float64     = 10.0    # colder gas has the gradient of this temperature [K]
     const FLUX_FAC_MAX::Float64 = 1.0e3  # largest flux factor; it diverges in a pure vapour
     const LIFT_STEPS::Int64    = 8       # RK4 steps along the saturated part of a path
     const LCL_ITERS::Int64     = 60      # bisections to find the condensation level
@@ -49,8 +50,9 @@ module moist
     function saturated_gradient(vap::Gas_t, dry::Array{Gas_t,1}, x_dry::Array{Float64,1},
                                     t::Float64, p::Float64)::Tuple{Float64,Float64}
 
-        # Stay on the saturation curve, below the critical point where L=0
-        t = min(t, vap.T_crit - SLOPE_DT)
+        # Stay on the saturation curve, below the critical point where L=0, and above the
+        #    temperatures where the tabulated heat capacities go to zero.
+        t = clamp(t, TMP_MIN, vap.T_crit - SLOPE_DT)
 
         # Mole fractions
         x::Float64 = any(>(0.0), x_dry) ? min(get_Psat(vap, t) / p, 1.0) : 1.0
