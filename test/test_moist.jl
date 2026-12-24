@@ -302,6 +302,16 @@ end
         @test atmosphere.CFG_mlt_moist == false
     end
 
+    # In a prescribed profile, the heat of condensation is part of the convective flux only
+    @testset "prescribed_profile_counts_latent_heat_once" begin
+        for moist in (true, false)
+            atmos = _moist_column(MIXTURES["steam in N2"][1], 315.0, 1.0; nlev=16, mlt_moist=moist)
+            atmos.cond_yield["H2O"] .= 1e-3
+            @test solver.solve_prescribed!(atmos; sol_type=1, atm_type=1)
+            @test (maximum(abs, atmos.flux_l) > 0.0) == !moist
+        end
+    end
+
     # Settings which cannot be combined are rejected
     @testset "rejects_incompatible_settings" begin
         mix = MIXTURES["steam in N2"][1]
