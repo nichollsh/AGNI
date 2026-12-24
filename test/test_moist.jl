@@ -355,6 +355,14 @@ end
             @test atmos.tmpl[end] == t_surf
             @test all(atmos.tmp[1:end-1] .< atmos.tmpl[2:end-1] .< atmos.tmp[2:end])
         end
+        # the path stays finite in thick cells at very low pressure, where it gets very cold
+        mix = Dict("H2O"=>0.11, "H2"=>0.06, "CO2"=>0.11, "N2"=>0.15, "He"=>0.35, "CO"=>0.22)
+        for nlev in (30, 50)
+            atmos = _moist_column(mix, 1729.0, 331.0; nlev=nlev, p_top=1e-10)
+            @test setpt.request!(atmos, ["moist"])
+            @test all(isfinite, atmos.tmp) && all(isfinite, atmos.tmpl)
+            @test issorted(atmos.tmp) && atmos.tmp[1] >= atmos.tmp_floor
+        end
         for (mix, cond) in ((Dict("H2O"=>1e-9, "N2"=>1.0), ["H2O"]), (Dict("N2"=>1.0), String[]))
             a, b = [_moist_column(mix, 800.0, 1.0; p_top=0.1, condensates=cond) for _ in 1:2]
             @test setpt.request!(a, ["moist"]) && setpt.request!(b, ["dry"])
