@@ -312,6 +312,29 @@ end
         end
     end
 
+    # The start profile "moist" is the path of a parcel that rises from the lowest cell. It
+    #    is the dry adiabat when nothing condenses, with or without H2O.
+    @testset "moist_start_follows_the_moist_budget" begin
+        for (mix, t_surf, p_surf) in values(MIXTURES)
+            atmos = _moist_column(mix, t_surf, p_surf)
+            @test setpt.request!(atmos, ["moist"])
+            path = reverse(_budget_path(atmos.gas_dat, mix, atmos.tmp[end], atmos.p[end],
+                                        reverse(atmos.p)))
+            @test maximum(abs, atmos.tmp .- path) < 1.0
+            @test atmos.tmpl[end] == t_surf
+            @test all(atmos.tmp[1:end-1] .< atmos.tmpl[2:end-1] .< atmos.tmp[2:end])
+        end
+        for (mix, cond) in ((Dict("H2O"=>1e-9, "N2"=>1.0), ["H2O"]), (Dict("N2"=>1.0), String[]))
+            a, b = [_moist_column(mix, 800.0, 1.0; p_top=0.1, condensates=cond) for _ in 1:2]
+            @test setpt.request!(a, ["moist"]) && setpt.request!(b, ["dry"])
+            @test isapprox(a.tmp, b.tmp; rtol=2e-3)
+        end
+        cold = _moist_column(Dict("H2O"=>0.01, "N2"=>0.99), 300.0, 1.0; p_top=1e-9)
+        @test setpt.moist_adiabat!(cold)
+        @test cold.tmp[1] == cold.tmp_floor
+        @test !setpt.moist_adiabat!(atmosphere.Atmos_t())
+    end
+
     # A solved column: the flux is constant with height, and the convecting layers follow the
     #    budget of a rising parcel. The start is a dry adiabat, which is 100 K colder.
     @testset "solved_column_follows_the_moist_budget" begin
