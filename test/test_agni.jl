@@ -570,6 +570,12 @@ end
     @test AGNI.run_from_config(_solver_cfg(fd_rel=1e-7, fd_abs=1e-8))
 end
 
+# The optional `execution.dx_clip` key must be read as true/false, and be accepted by the solver.
+@testset "agni_from_config_dx_clip" begin
+    @test_throws InexactError AGNI.run_from_config(_solver_cfg(dx_clip=2))
+    @test AGNI.run_from_config(_solver_cfg(dx_clip=true))
+end
+
 @testset "agni_main" begin
     # nonexistent config path raises before any file I/O
     @test_throws ErrorException AGNI.main(cfg_path="/nonexistent/path/to/config.toml")

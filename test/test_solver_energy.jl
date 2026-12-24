@@ -449,6 +449,26 @@ end
         @test isapprox(tmp3s, tmp1s; atol=0.1)
     end
 
+    # The limit on the step scales the whole step, or with `dx_clip` only the levels that
+    #    exceed it. The solution of a dry column must not depend on this choice.
+    @testset "dx_clip_limits_the_step_of_each_level" begin
+        one = (sol_type=1, ls_method=0, max_steps=1)
+        tmp0 = copy(_cheap_atmos().tmp)
+        dx   = _solve(; one..., dx_max=1e4)[2] .- tmp0
+        lim  = sum(extrema(abs, dx)) / 2      # some levels exceed this
+        @test isapprox(_solve(; one..., dx_max=lim)[2],
+                        tmp0 .+ dx .* lim ./ maximum(abs, dx); atol=1e-6)
+        @test isapprox(_solve(; one..., dx_max=lim, dx_clip=true)[2],
+                        tmp0 .+ clamp.(dx, -lim, lim); atol=1e-6)
+
+        for ls in (1, 3)
+            ok_s, tmp_s, _, _ = _solve(sol_type=1, ls_method=ls, dx_max=35.0)
+            ok_c, tmp_c, _, _ = _solve(sol_type=1, ls_method=ls, dx_max=35.0, dx_clip=true)
+            @test ok_s && ok_c
+            @test isapprox(tmp_c, tmp_s; atol=0.1)
+        end
+    end
+
     # Broyden updates replace most finite-difference Jacobians, so the solver must converge
     #    with fewer RT evaluations than when finite-differencing at every step. With
     #    broyden_refresh=0 every step is finite-differenced, which must exactly reproduce
