@@ -24,7 +24,8 @@ module species
     import ..style: pretty_colour, pretty_name
 
     # Minimum data file version [YYYYMMDD, as integer]
-    const MIN_DATA_VERSION::Int64 = 20260201
+    #   Date of the files in the record that `get_data.sh` downloads; update both together.
+    const MIN_DATA_VERSION::Int64 = 20261016
 
     # Pressure limits for EOS evaluation (should be consistent with NetCDF data files)
     const EOS_LOGPMIN::Float64 = 0.0   # log10 Pa
