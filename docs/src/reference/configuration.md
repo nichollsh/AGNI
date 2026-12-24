@@ -124,7 +124,7 @@ Parameters that tell the model what to do.
 | `solution_type `  | Solution type (see [Configuring AGNI](@ref) and [Model description](@ref)). |
 | `solver        `  | Solver to use (see [Configuring AGNI](@ref)). |
 | `dx_max        `  | Maximum step size [kelvin] allowed to be taken by the solver during each step. |
-| `dx_clip       `  | Apply `dx_max` to each level on its own, instead of scaling the whole step by its largest value (true/false, optional, default false). Not used by the `levenberg` solver. |
+| `dx_clip       `  | Apply `dx_max` to each level on its own, instead of scaling the whole step by its largest value (true/false, optional, default false). The slope in `linesearch = 3` is then only an estimate. Not used by the `levenberg` solver. |
 | `linesearch    `  | Linesearch method to be used (0: None, 1: Golden section, 2: Backtracking, 3: Non-monotone Armijo). |
 | `broyden       `  | Update the Jacobian with Broyden's method between finite-difference evaluations, to reduce the number of radiative transfer calculations (true/false, optional, default false). Intended for use with `linesearch = 3`. |
 | `fd_rel        `  | Relative width of the finite differences for the Jacobian matrix (optional, default 1e-4). |
@@ -156,7 +156,7 @@ Parameters that describe how the model should treat the physics.
 | `conduction    `  | Include thermal conductive heat transport (true/false). |
 | `convection    `  | Include vertical heat transport associated with convection (true/false). |
 | `convection_crit` | Criterion for convective stability. Options: (s)chwarzschild, (l)edoux. |
-| `convection_moist` | Include the heat of condensation of H$_2$O in rising parcels (true/false, optional, default false). See [Moist convection](@ref). Requires `rainout=true`, `latent_heat=false`, and `convection_crit="s"`. |
+| `convection_moist` | Include the heat of condensation of H$_2$O in rising parcels (true/false, optional, default false). See [Moist convection](@ref). Requires `rainout=true`, `latent_heat=false`, `demixing=false`, `convection_crit="s"`, and H2O in `condensates`. |
 | `latent_heat   `  | Include vertical heat transport from condensation and evaporation (true/false). |
 | `rainout       `  | Enable condensation and evaporation of condensables aloft. Required for `latent_heat=true`. |
 | `coldtrap      `  | Enable cold-trapping effect on abundances aloft, so that VMR always decreases with height. |

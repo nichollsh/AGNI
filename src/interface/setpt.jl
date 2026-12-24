@@ -549,9 +549,9 @@ module setpt
     **Set T(p) to the path of a rising parcel, with condensation of H2O.**
 
     The parcel starts in the lowest cell, at the temperature of the dry adiabat. It follows the
-    dry gradient of `convection!` until its H2O condenses, and then the moist gradient (see
-    `moist.lift_parcel`), so the profile is neutral to moist convection. It is a good initial
-    guess for a solver when `mlt_moist=true`.
+    dry gradient until its H2O condenses, and then the moist gradient (see `moist.lift_parcel`).
+    The profile is nearly neutral to moist convection, so it is a good initial guess for a
+    solver when `mlt_moist=true`. This is the dry adiabat if H2O is not one of the condensates.
 
     Arguments:
     - `atmos::Atmos_t`      atmosphere struct instance to modify.
@@ -560,23 +560,30 @@ module setpt
     - `Bool`                success status.
     """
     function moist_adiabat!(atmos::atmosphere.Atmos_t)::Bool
-        # Sets the lowest cell, and is the result when there is no H2O
+        # Sets the lowest cell, and is the result when no H2O condenses
         setpt.dry_adiabat!(atmos) || return false
-        haskey(atmos.gas_dat, "H2O") || return true
+        ("H2O" in atmos.condensates) || return true
 
-        # Composition of the parcel
+        # Work variables
         h2o = atmos.gas_dat["H2O"]
-        dry::Array{String,1} = filter(!=("H2O"), atmos.gas_names)
-        dry_dat = [atmos.gas_dat[g] for g in dry]
-        x_dry::Array{Float64,1} = [atmos.gas_vmr[g][end] for g in dry]
-        ∇_ad::Float64 = 0.0
+        x_bot::Float64 = atmos.gas_vmr["H2O"][end]
+        pure::Bool = isapprox(x_bot, 1.0)
+        x_vap::Float64 = 0.0; c_mol::Float64 = 0.0; tmp_par::Float64 = 0.0
 
-        # The heat capacities from the dry adiabat are valid up to the condensation level
         for i in range(start=atmos.nlev_c, stop=2, step=-1)
-            ∇_ad = phys.R_gas / (atmos.layer_μ[i] * atmos.layer_cp[i])
-            atmos.tmp[i-1], _ = lift_parcel(h2o, dry_dat, x_dry, atmos.gas_vmr["H2O"][end], ∇_ad,
-                                            atmos.tmp[i], atmos.p[i], atmos.p[i-1])
-            atmos.tmp[i-1] = max(atmos.tmp[i-1], atmos.tmp_floor)
+
+            # Molar heat capacity of the parcel, which has rained out down to saturation
+            atmosphere.calc_single_cpkc!(atmos, i)
+            c_mol = atmos.layer_μ[i] * atmos.layer_cp[i]
+            if !pure
+                x_vap = min(x_bot, species.get_Psat(h2o, atmos.tmp[i]) / atmos.p[i])
+                c_mol = ((1-x_vap) * c_mol +
+                         (x_vap-x_bot) * species.get_Cp(h2o, atmos.tmp[i]) * h2o.mmw) / (1-x_bot)
+            end
+
+            tmp_par, _ = lift_parcel(h2o, pure, x_bot, phys.R_gas/c_mol,
+                                        atmos.tmp[i], atmos.p[i], atmos.p[i-1])
+            atmos.tmp[i-1] = max(tmp_par, atmos.tmp_floor)
         end
 
         atmosphere.set_tmpl_from_tmp!(atmos)

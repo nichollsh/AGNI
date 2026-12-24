@@ -1507,6 +1507,11 @@ module atmosphere
             @debug "    "*join(forced_dry,", ")
         end
 
+        if atmos.mlt_moist && (atmos.condensates != ["H2O"])
+            @warn "Moist convection includes the latent heat of H2O only"
+            @warn "    Condensates: "*join(atmos.condensates,", ")
+        end
+
         # Validate condensate names
         atmos.condense_any = length(condensates) > 0
         if atmos.condense_any
@@ -2708,14 +2713,14 @@ module atmosphere
         atmos.flux_sens =         0.0
 
         atmos.mask_l =            falses(atmos.nlev_l)      # Phase change
-        atmos.mask_c =            falses(atmos.nlev_l)      # Dry convection
+        atmos.mask_c =            falses(atmos.nlev_l)      # Convection
 
         atmos.phs_wrk_df =        zeros(Float64, atmos.nlev_c)  # flux difference
         atmos.phs_wrk_fl =        zeros(Float64, atmos.nlev_l)  # edge fluxes
         atmos.flux_l =            zeros(Float64, atmos.nlev_l)  # Latent heat / phase change
         atmos.flux_cdct =         zeros(Float64, atmos.nlev_l)  # Conduction
 
-        atmos.flux_cdry =         zeros(Float64, atmos.nlev_l)  # Dry convection
+        atmos.flux_cdry =         zeros(Float64, atmos.nlev_l)  # Convection
         atmos.Kzz =               zeros(Float64, atmos.nlev_l)  # eddy diffusion coeff [m2 s-1]
         atmos.w_conv =            zeros(Float64, atmos.nlev_l)  # convective velocity [m s-1]
         atmos.λ_conv =            zeros(Float64, atmos.nlev_l)  # mixing length [m]

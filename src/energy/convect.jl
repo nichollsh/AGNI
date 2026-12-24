@@ -86,8 +86,6 @@ module convect
         # Moist convection
         f_moist::Float64 = 1.0; tmp_par::Float64 = 0.0; x_sat::Float64 = 0.0
         moist::Bool = atmos.mlt_moist && ("H2O" in atmos.condensates)
-        dry::Array{String,1} = moist ? filter(!=("H2O"), atmos.gas_names) : String[]
-        dry_dat = [atmos.gas_dat[g] for g in dry]
         x_trap::Float64 = moist ? atmos.gas_cvmr["H2O"][end] : 0.0 # cold trap, from below
 
         # Loop from bottom upwards (over cell-edges)
@@ -130,10 +128,11 @@ module convect
             if moist
                 x_sat  = get_Psat(atmos.gas_dat["H2O"], atmos.tmp[i]) / atmos.p[i]
                 x_trap = atmos.coldtrap ? min(x_trap, x_sat) : x_sat
-                tmp_par, f_moist = lift_parcel(atmos.gas_dat["H2O"], dry_dat,
-                                                [atmos.gas_vmr[g][i] for g in dry],
+                tmp_par, f_moist = lift_parcel(atmos.gas_dat["H2O"],
+                                                isapprox(atmos.gas_vmr["H2O"][i], 1.0),
                                                 min(atmos.gas_cvmr["H2O"][i], x_trap), ∇_ad,
                                                 atmos.tmp[i], atmos.p[i], atmos.p[i-1])
+                # f=1 if nothing condensed. Keep ∇_ad then, without the round-off of log(exp(∇))
                 if f_moist > 1.0
                     ∇_ad = log(atmos.tmp[i]/tmp_par) / log(atmos.p[i]/atmos.p[i-1])
                 end

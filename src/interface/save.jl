@@ -354,7 +354,7 @@ module save
             var_fd =        defVar(ds ,"fl_D",      Float64, ("nlev_l",)         ;  nc_comp..., attrib = OrderedDict("units" => "W m-2", "long_name" => "Bolometric downward SW+LW radiative flux, positive upwards"))
             var_fu =        defVar(ds, "fl_U",      Float64, ("nlev_l",)         ;  nc_comp..., attrib = OrderedDict("units" => "W m-2", "long_name" => "Bolometric upward SW+LW radiative flux, positive upwards"))
             var_fn =        defVar(ds, "fl_N",      Float64, ("nlev_l",)         ;  nc_comp..., attrib = OrderedDict("units" => "W m-2", "long_name" => "Bolometric net SW+LW radiative flux, positive upwards"))
-            var_fcd =       defVar(ds, "fl_cnvct",  Float64, ("nlev_l",)         ;  nc_comp..., attrib = OrderedDict("units" => "W m-2", "long_name" => "Dry convective flux, positive upwards"))
+            var_fcd =       defVar(ds, "fl_cnvct",  Float64, ("nlev_l",)         ;  nc_comp..., attrib = OrderedDict("units" => "W m-2", "long_name" => "Convective flux, positive upwards"))
             var_fcc =       defVar(ds, "fl_cndct",  Float64, ("nlev_l",)         ;  nc_comp..., attrib = OrderedDict("units" => "W m-2", "long_name" => "Thermal conductive flux, positive upwards"))
             var_fla =       defVar(ds, "fl_latent", Float64, ("nlev_l",)         ;  nc_comp..., attrib = OrderedDict("units" => "W m-2", "long_name" => "Latent heat flux, positive upwards"))
             var_ft =        defVar(ds, "fl_tot",    Float64, ("nlev_l",)         ;  nc_comp..., attrib = OrderedDict("units" => "W m-2", "long_name" => "Total energy flux from all calculated sources, positive upwards"))

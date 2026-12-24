@@ -535,8 +535,8 @@ module AGNI
         end
 
         # moist convection includes the latent heat, so do not count it twice
-        moist::Bool = get(cfg["physics"], "convection_moist", atmosphere.CFG_mlt_moist)
-        if moist && incl_convect && (incl_latent || !rainout)
+        mlt_moist::Bool = get(cfg["physics"], "convection_moist", atmosphere.CFG_mlt_moist)
+        if mlt_moist && incl_convect && (incl_latent || !rainout)
             @error "Config: `convection_moist` requires `rainout=true` and `latent_heat=false`"
             return false
         end
@@ -587,7 +587,7 @@ module AGNI
                                 longitude=longitude, latitude=latitude,
                                 surface_material=surface_mat, albedo_s=albedo_s,
                                 mlt_criterion=only(cfg["physics"]["convection_crit"][1]),
-                                mlt_moist=moist,
+                                mlt_moist=mlt_moist,
                                 rfm_parfile=rfm_parfile,
                                 κ_grey_lw=κ_grey_lw,
                                 κ_grey_sw=κ_grey_sw

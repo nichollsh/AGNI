@@ -158,6 +158,7 @@ module solve_prescribed
         end
 
         # calc LW contribution function
+        #    (with moist convection, the convective flux already includes the latent heat)
         energy.calc_fluxes!(atmos,  radiative=true,
                                 latent_heat=!atmos.mlt_moist, convective=true, sens_heat=true,
                                 conductive=true, deep=true,

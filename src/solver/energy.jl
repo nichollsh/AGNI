@@ -526,9 +526,9 @@ module solve_energy
             return false
         end
 
-        # Validate finite-difference width, which must be finite and larger than zero
-        if !(fd_rel >= 0 && fd_abs >= 0 && 0 < fd_rel + fd_abs < Inf)
-            @warn "Invalid finite-difference width ($fd_rel, $fd_abs). Must be positive."
+        # Validate finite-difference width, which must be finite and larger than round-off
+        if !(fd_rel >= 0 && fd_abs >= 0 && 1e-12 < fd_rel + fd_abs < Inf)
+            @warn "Invalid finite-difference width ($fd_rel, $fd_abs). Must be larger than 1e-12"
             return false
         end
 
@@ -1092,6 +1092,7 @@ module solve_energy
 
                 # Cost at x_old, and its directional derivative along x_dif. For a Newton
                 #    step this is the negative of the cost, scaled by s_clip, for any p-norm.
+                #    It is only an estimate when `dx_clip` changed the direction of the step.
                 ls_c0 = _cost(r_base)
                 push!(c_hist, ls_c0)
                 ls_alpha, ls_cost, _, ls_ok = armijo(_ls_merit, ls_c0, -s_clip * ls_c0;
