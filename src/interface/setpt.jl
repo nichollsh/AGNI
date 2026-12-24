@@ -571,8 +571,8 @@ module setpt
         x_dry::Array{Float64,1} = [atmos.gas_vmr[g][end] for g in dry]
         ∇_ad::Float64 = 0.0
 
+        # The heat capacities from the dry adiabat are valid up to the condensation level
         for i in range(start=atmos.nlev_c, stop=2, step=-1)
-            atmosphere.calc_single_cpkc!(atmos, i)
             ∇_ad = phys.R_gas / (atmos.layer_μ[i] * atmos.layer_cp[i])
             atmos.tmp[i-1], _ = lift_parcel(h2o, dry_dat, x_dry, atmos.gas_vmr["H2O"][end], ∇_ad,
                                             atmos.tmp[i], atmos.p[i], atmos.p[i-1])
