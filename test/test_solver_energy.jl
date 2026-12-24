@@ -274,6 +274,7 @@ end
                           ((fd_rel=-1e-6,), "Invalid finite-difference width"),
                           ((fd_rel=2e-4, fd_abs=-1e-4), "Invalid finite-difference width"),
                           ((fd_rel=0.0, fd_abs=0.0), "Invalid finite-difference width"),
+                          ((fd_rel=0.0, fd_abs=1e-16), "Invalid finite-difference width"),
                           ((fd_abs=NaN,), "Invalid finite-difference width"),
                           ((fd_rel=Inf,), "Invalid finite-difference width"))
             atmos_bad = _cheap_atmos()

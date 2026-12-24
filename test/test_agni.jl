@@ -570,10 +570,20 @@ end
     @test AGNI.run_from_config(_solver_cfg(fd_rel=1e-7, fd_abs=1e-8))
 end
 
-# The optional `execution.dx_clip` key must be read as true/false, and be accepted by the solver.
+# The optional `execution.dx_clip` key must be read as true/false, and must reach the solver,
+#    where it changes the steps that `dx_max` limits.
 @testset "agni_from_config_dx_clip" begin
+    function steps(; kwargs...)
+        logs, ok = Test.collect_test_logs(; min_level=Logging.Info) do
+            AGNI.run_from_config(_solver_cfg(; dx_max=20.0, kwargs...))
+        end
+        @test ok
+        return filter(m -> occursin(r"^ +\d+  ", m), [string(l.message) for l in logs])
+    end
     @test_throws InexactError AGNI.run_from_config(_solver_cfg(dx_clip=2))
-    @test AGNI.run_from_config(_solver_cfg(dx_clip=true))
+    @test length(steps()) > 1
+    @test steps() == steps(dx_clip=false)
+    @test steps() != steps(dx_clip=true)
 end
 
 @testset "agni_main" begin

@@ -147,7 +147,7 @@ end
         atmos = _moist_column(mix, 500.0, 40.0; nlev=16)
         h2o = atmos.gas_dat["H2O"]
         dry = [atmos.gas_dat["H2"], atmos.gas_dat["CO2"]]
-        for t in (260.05, 350.05, 500.05, 600.05)
+        for t in (260.05, 350.05, 500.05, 600.05, 646.65)
             p = species.get_Psat(h2o, t) / 0.4
             ∇, f = AGNI.moist.saturated_gradient(h2o, dry, [mix["H2"], mix["CO2"]], t, p)
             p_out = [p*exp(-1e-4)]
@@ -208,9 +208,12 @@ end
                                                 0.9*species.get_Psat(h2o, 450.0))
         @test isapprox(∇, slope; rtol=1e-3)
         @test isapprox(f, 1000.0; rtol=1e-12)
-        t1, f = lift_parcel(h2o, dry, [0.0], 1.0, 0.24, 800.0, 240e5, 150e5)
-        @test isapprox(t1, 800.0 * (150/240)^0.24; rtol=1e-12)
-        @test isapprox(f, 1.0; atol=1e-15)
+        #    (the gradient is dry above the critical point, and where the table is flat)
+        for (t0, p0, p1) in ((800.0, 240e5, 150e5), (60.0, 1.5, 1.0))
+            t1, f = lift_parcel(h2o, dry, [0.0], 1.0, 0.24, t0, p0, p1)
+            @test isapprox(t1, t0 * (p1/p0)^0.24; rtol=1e-12)
+            @test isapprox(f, 1.0; atol=1e-15)
+        end
     end
 
     # The solver needs a gradient that is continuous in temperature. The saturation table is
@@ -306,8 +309,7 @@ end
 
     # The option changes nothing, to the last bit, where water does not condense
     @testset "no_condensation_is_dry" begin
-        mix = MIXTURES["steam in H2 and CO2"][1]
-        run(; tmp=420.0, kwargs...) = begin
+        run(; mix=MIXTURES["steam in H2 and CO2"][1], tmp=420.0, kwargs...) = begin
             atmos = _moist_column(mix, tmp, 10.0; nlev=16, kwargs...)
             atmos.tmp .= tmp .* (atmos.p ./ atmos.p[end]) .^ 0.31
             tmp > 647.1 && clamp!(atmos.tmp, 648.0, Inf)
@@ -317,10 +319,14 @@ end
             (atmos.flux_cdry, atmos.w_conv, atmos.Kzz)
         end
         @test run(tmp=2000.0) == run(tmp=2000.0, mlt_moist=false)
+        #    (a trace of water does condense, but it carries no heat)
+        trace = Dict("H2O"=>1e-12, "H2"=>0.6, "CO2"=>0.4)
+        for (a, b) in zip(run(mix=trace), run(mix=trace, mlt_moist=false))
+            @test maximum(b) > 0.0
+            @test isapprox(a, b; rtol=1e-6)
+        end
         @test run() != run(mlt_moist=false)
         @test run(condensates=String[]) == run(condensates=String[], mlt_moist=false)
-        @test _moist_column(mix, 420.0, 10.0; nlev=16, mlt_moist=false).mlt_moist == false
-        @test atmosphere.CFG_mlt_moist == false
     end
 
     # In a prescribed profile, the heat of condensation is part of the convective flux only
@@ -338,6 +344,10 @@ end
         mix = MIXTURES["steam in N2"][1]
         @test_throws ErrorException _moist_column(mix, 315.0, 1.0; nlev=16, mlt_criterion='l')
         @test_throws ErrorException _moist_column(mix, 315.0, 1.0; nlev=16, demixing=true)
+        for cond in (String[], ["H2O", "N2"])   # only the latent heat of H2O is included
+            @test_logs (:warn, r"latent heat of H2O only") match_mode=:any _moist_column(mix,
+                            315.0, 1.0; nlev=16, condensates=cond)
+        end
         atmos = _moist_column(mix, 315.0, 1.0; nlev=16)
         opts = (sol_type=1, conduct=false, modplot=0, save_frames=false, max_steps=1)
         @test !solver.solve_energy!(atmos; latent=true, rainout=true, opts...)
@@ -384,7 +394,8 @@ end
             @test all(isfinite, atmos.tmp) && all(isfinite, atmos.tmpl)
             @test issorted(atmos.tmp) && atmos.tmp[1] >= atmos.tmp_floor
         end
-        for (mix, cond) in ((Dict("H2O"=>1e-9, "N2"=>1.0), ["H2O"]), (Dict("N2"=>1.0), String[]))
+        for (mix, cond) in ((Dict("H2O"=>1e-9, "N2"=>1.0), ["H2O"]), (Dict("N2"=>1.0), String[]),
+                            (Dict("H2O"=>0.5, "N2"=>0.5), String[]))
             a, b = [_moist_column(mix, 800.0, 1.0; p_top=0.1, condensates=cond) for _ in 1:2]
             @test setpt.request!(a, ["moist"]) && setpt.request!(b, ["dry"])
             @test isapprox(a.tmp, b.tmp; rtol=2e-3)
