@@ -524,6 +524,12 @@ module solve_energy
             return false
         end
 
+        # Validate finite-difference width, which must be finite and larger than zero
+        if !(fd_rel >= 0 && fd_abs >= 0 && 0 < fd_rel + fd_abs < Inf)
+            @warn "Invalid finite-difference width ($fd_rel, $fd_abs). Must be positive."
+            return false
+        end
+
         # Validate if transparent
         if atmos.transparent
             @warn "Atmosphere is configured to be transparent."

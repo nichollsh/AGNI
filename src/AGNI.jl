@@ -768,6 +768,8 @@ module AGNI
                 :save_frames    => Bool(plt_ani),
                 :perturb_all    => Bool(cfg["execution"]["perturb_all"]),
                 :broyden        => Bool(get(cfg["execution"], "broyden", false)),
+                :fd_rel         => Float64(get(cfg["execution"], "fd_rel", 1e-4)),
+                :fd_abs         => Float64(get(cfg["execution"], "fd_abs", 1e-5)),
             )
 
             if is_multicol
