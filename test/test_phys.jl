@@ -94,6 +94,17 @@ const lookup_rho = AGNI.consts._lookup_rho
         @test species.get_Psat(H2O, 700.0) >= AGNI.consts.BIGFLOAT  # supercritical
     end
 
+    # The data files of all gases must be as new as the record that `get_data.sh` downloads,
+    # because older files have other saturation curves
+    @testset "data_files_older_than_the_downloaded_record_are_refused" begin
+        thermo = "$RES_DIR/thermodynamics/"
+        for formula in ("H2O", "S2", "CO2")
+            created = NCDataset(ds -> Int(ds["created"][1]), joinpath(thermo, "$formula.nc"))
+            @test created == species.MIN_DATA_VERSION
+            @test !species.load_gas(thermo, formula, false, false).fail
+        end
+    end
+
     @testset "cp" begin
         t_test  = [10.0,  500.0, 1000.0, 2000.0, 3000.0]     # Tested values of temperature
         v_expt  = [4.975, 35.22, 41.27 , 51.20 , 55.74 ]     # Expected values of cp [J mol-1 K-1]
