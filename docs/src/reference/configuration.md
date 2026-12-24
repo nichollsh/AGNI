@@ -153,6 +153,7 @@ Parameters that describe how the model should treat the physics.
 | `conduction    `  | Include thermal conductive heat transport (true/false). |
 | `convection    `  | Include vertical heat transport associated with convection (true/false). |
 | `convection_crit` | Criterion for convective stability. Options: (s)chwarzschild, (l)edoux. |
+| `convection_moist` | Include the heat of condensation of H$_2$O in rising parcels (true/false, optional, default false). See [Moist convection](@ref). Requires `rainout=true`, `latent_heat=false`, and `convection_crit="s"`. |
 | `latent_heat   `  | Include vertical heat transport from condensation and evaporation (true/false). |
 | `rainout       `  | Enable condensation and evaporation of condensables aloft. Required for `latent_heat=true`. |
 | `coldtrap      `  | Enable cold-trapping effect on abundances aloft, so that VMR always decreases with height. |

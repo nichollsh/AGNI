@@ -20,6 +20,7 @@ module energy
     import ..chemistry
     import ..spectrum
     import ..species
+    import ..moist
 
     # Constants
     const MIN_SKIN_D::Float64             = 1e-6      # minimum skin depth for conductive flux calculation [m]
@@ -431,9 +432,9 @@ module energy
             @. atmos.flux_tot += atmos.flux_n  # Add to total flux
         end
 
-        # +Dry convection
+        # +Convection
         if convective
-            ok &= convection!(atmos)                          # Calc dry convection heat flux
+            ok &= convection!(atmos)                          # Calc convection heat flux
             atmos.flux_cdry *= convect_sf               # Modulate for stability?
             @. atmos.flux_tot += atmos.flux_cdry # Add to total flux
         end

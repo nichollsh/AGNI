@@ -198,6 +198,8 @@ module chemistry
         #     Sets to well-mixed composition
         for gas in atmos.gas_names
             fill!(atmos.gas_vmr[gas], p_gas[gas]/atmos.p_boa)
+            # gas that rises from the surface, for moist convection
+            atmos.mlt_moist && fill!(atmos.gas_cvmr[gas], p_gas[gas]/atmos.p_boa)
         end
 
         # Generate new pressure grid with updated p_boa

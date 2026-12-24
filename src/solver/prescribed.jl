@@ -159,7 +159,7 @@ module solve_prescribed
 
         # calc LW contribution function
         energy.calc_fluxes!(atmos,  radiative=true,
-                                latent_heat=true, convective=true, sens_heat=true,
+                                latent_heat=!atmos.mlt_moist, convective=true, sens_heat=true,
                                 conductive=true, deep=true,
                                 calc_cf=true, calc_hr=true)
 

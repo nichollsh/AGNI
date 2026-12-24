@@ -79,6 +79,7 @@ title = "Default"                       # Name for this configuration file
     latent_heat     = false                     # Include heat release from phase change
     convection_crit = "s"                       # Stability criterion for convection. Options: (s)chwarzschild or (l)edoux.
     convection      = true                      # Include heat transport by convection
+    convection_moist = false                    # Include heat of condensation of H2O in rising parcels (optional)
 
     [physics.deep_heating]
         Pmid            = 1.0              # Center of Gaussian heating profile [bar]

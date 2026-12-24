@@ -11,17 +11,25 @@ module convect
     # Local files
     import ..atmosphere
     import ..phys
+    import ..moist: lift_parcel
+    import ..species: get_Psat
 
     # Constants
     const CONVECT_MIN_PRESSURE::Float64   = 1e-9      # lowest pressure at which convection is allowed [bar]
     const CONVECT_REAL_GAS::Bool          = false     # use real gas EOS in convection scheme, if RG EOS enabled
 
     """
-    **Calculate dry convective fluxes using mixing length theory.**
+    **Calculate convective fluxes using mixing length theory.**
 
     Convective energy transport fluxes are calculated at every level edge, just
-    like the radiative fluxes. This is not compatible with moist convection. By
-    using MLT to parameterise convection, we can also calculate Kzz directly.
+    like the radiative fluxes. By using MLT to parameterise convection, we can also
+    calculate Kzz directly.
+
+    Convection is dry unless `atmos.mlt_moist=true`. A parcel that rises from the cell below
+    an edge then releases the heat of condensation of H2O (see `moist.lift_parcel`). Its
+    gradient replaces `∇_ad`, and the flux includes the heat of the vapour that it carries.
+    The parcel starts with the H2O which reaches its cell from below: the mixing ratio before
+    rainout and re-evaporation, limited by saturation at the present temperature.
 
     Uses the mixing length formulation outlined by Joyce & Tayar (2023), which
     was also implemented in Lee et al. (2024), and also partially outlined in the review by
@@ -75,6 +83,12 @@ module convect
         mu::Float64 = 0.0; c_p::Float64 = 0.0; rho::Float64 = 0.0
         ∇_ad::Float64 = 0.0; ∇_pr::Float64 = 0.0; ∇_μ::Float64 = 0.0; staby::Float64 = 0.0
 
+        # Moist convection
+        f_moist::Float64 = 1.0; tmp_par::Float64 = 0.0; x_sat::Float64 = 0.0
+        moist::Bool = atmos.mlt_moist && ("H2O" in atmos.condensates)
+        dry::Array{String,1} = moist ? filter(!=("H2O"), atmos.gas_names) : String[]
+        dry_dat = [atmos.gas_dat[g] for g in dry]
+        x_trap::Float64 = moist ? atmos.gas_cvmr["H2O"][end] : 0.0 # cold trap, from below
 
         # Loop from bottom upwards (over cell-edges)
         for i in range(start=atmos.nlev_l-1, step=-1, stop=2)
@@ -111,6 +125,20 @@ module convect
                 ∇_ad = (phys.R_gas / mu) / c_p
             end
 
+            # Moist convective lapse rate, for a parcel which rises from the cell below
+            f_moist = 1.0
+            if moist
+                x_sat  = get_Psat(atmos.gas_dat["H2O"], atmos.tmp[i]) / atmos.p[i]
+                x_trap = atmos.coldtrap ? min(x_trap, x_sat) : x_sat
+                tmp_par, f_moist = lift_parcel(atmos.gas_dat["H2O"], dry_dat,
+                                                [atmos.gas_vmr[g][i] for g in dry],
+                                                min(atmos.gas_cvmr["H2O"][i], x_trap), ∇_ad,
+                                                atmos.tmp[i], atmos.p[i], atmos.p[i-1])
+                if f_moist > 1.0
+                    ∇_ad = log(atmos.tmp[i]/tmp_par) / log(atmos.p[i]/atmos.p[i-1])
+                end
+            end
+
             # Calculate lapse rate deviation from stability
             if atmos.mlt_criterion == 's'
                 # Schwarzschild
@@ -139,8 +167,8 @@ module convect
                 # Characteristic velocity (from Brunt-Vasalla frequency of parcel)
                 atmos.w_conv[i] = atmos.λ_conv[i] * sqrt(atmos.gl[i]/Hp * staby)
 
-                # Dry convective flux
-                atmos.flux_cdry[i] = 0.5*rho*c_p*atmos.w_conv[i] * atmos.tmpl[i] * (atmos.λ_conv[i]/Hp) * staby
+                # Convective flux
+                atmos.flux_cdry[i] = 0.5*rho*c_p*f_moist*atmos.w_conv[i] * atmos.tmpl[i] * (atmos.λ_conv[i]/Hp) * staby
 
                 # Kzz calculation
                 if atmos.Kzz_type == 1
@@ -150,8 +178,8 @@ module convect
                     # Simple scaling
                     atmos.Kzz[i] = atmos.λ_conv[i] * atmos.w_conv[i]
                 elseif atmos.Kzz_type == 3
-                    # Eq16 from Charnay+15
-                    atmos.Kzz[i] = (Hp/3.0) * (atmos.λ_conv[i]/Hp)^(4.0/3.0) * (phys.R_gas*atmos.flux_cdry[i]/(mu*rho*c_p))^(1.0/3.0)
+                    # Eq16 from Charnay+15, with the flux of dry heat
+                    atmos.Kzz[i] = (Hp/3.0) * (atmos.λ_conv[i]/Hp)^(4.0/3.0) * (phys.R_gas*atmos.flux_cdry[i]/f_moist/(mu*rho*c_p))^(1.0/3.0)
                 else
                     @warn "Invalid Kzz_type parameter: $(atmos.Kzz_type)"
                     return false

@@ -48,6 +48,7 @@ module atmosphere
     const CFG_Kzz_type::Int64           = 2
     const CFG_mlt_asymptotic::Bool      = true
     const CFG_mlt_criterion::Char       = 's'
+    const CFG_mlt_moist::Bool           = false
     const CFG_tmp_magma::Float64        = 3000.0
     const CFG_skin_d::Float64           = 0.05
     const CFG_skin_k::Float64           = 2.0
@@ -342,13 +343,14 @@ module atmosphere
         # Convection
         mlt_asymptotic::Bool                # INPUT: Mixing length scales asymptotically, but ~0 near ground
         mlt_criterion::Char                 # INPUT: Stability criterion. Options: (s)chwarzschild, (l)edoux
+        mlt_moist::Bool                     # INPUT: Rising parcels release the heat of condensation of H2O
         Kzz_pbreak::Float64                 # INPUT: Kzz break point pressure [Pa]
         Kzz_kbreak::Float64                 # INPUT: Kzz break point diffusion [m2 s-1]
         Kzz_floor::Float64                  # INPUT: Minimum Kzz value used for filling [m2 s-1]
         Kzz_power::Float64                  # INPUT: Power law index for Kzz scaling above reference point
         Kzz_type::Int64                     # INPUT: Parametrisation of Kzz
         mask_c::Array{Bool,1}               # OUT: Layers transporting convective flux
-        flux_cdry::Array{Float64,1}         # OUT: Dry convective fluxes from MLT
+        flux_cdry::Array{Float64,1}         # OUT: Convective fluxes from MLT. Dry, unless `mlt_moist=true`
         Kzz::Array{Float64,1}               # OUT: Eddy diffusion coefficient from MLT
         w_conv::Array{Float64,1}            # OUT: Convective velocities [m s-1]
         λ_conv::Array{Float64,1}            # OUT: Mixing lengths [m s-1]
@@ -689,6 +691,7 @@ module atmosphere
     - `Kzz_type::Int64`                 parametrisation of Kzz. Options: 1 (constant), 2 (MLT wl), 3 (MLT Fc)
     - `mlt_asymptotic::Bool`            mixing length scales asymptotically, but ~0 near ground
     - `mlt_criterion::Char`             MLT stability criterion. Options: (s)chwarzschild, (l)edoux.
+    - `mlt_moist::Bool`                 MLT includes the heat of condensation of H2O. Needs rainout.
     - `tmp_magma::Float64`              mantle temperature [K] for sol_type==2.
     - `skin_d::Float64`                 skin thickness [m].
     - `skin_k::Float64`                 skin thermal conductivity [W m-1 K-1].
@@ -762,6 +765,7 @@ module atmosphere
                     Kzz_type::Int64 =           CFG_Kzz_type,
                     mlt_asymptotic::Bool =      CFG_mlt_asymptotic,
                     mlt_criterion::Char =       CFG_mlt_criterion,
+                    mlt_moist::Bool =           CFG_mlt_moist,
 
                     tmp_magma::Float64 =        CFG_tmp_magma,
                     skin_d::Float64 =           CFG_skin_d,
@@ -1039,6 +1043,7 @@ module atmosphere
         atmos.Kzz_type =        Kzz_type
         atmos.mlt_asymptotic =  mlt_asymptotic
         atmos.mlt_criterion =   mlt_criterion
+        atmos.mlt_moist =       mlt_moist
 
         atmos.surf_roughness = surf_roughness
         _check_range("Surface roughness", atmos.surf_roughness; min=SURF_ROUGHNESS_MIN) || return false
@@ -1054,6 +1059,10 @@ module atmosphere
             @error "    Valid options:"
             @error "        's' = Schwarzschild criterion (neglects composition gradients)"
             @error "        'l' = Ledoux criterion (accounts for mean molecular weight gradients)"
+            return false
+        end
+        if atmos.mlt_moist && (atmos.mlt_criterion == 'l' || demixing)
+            @error "Moist convection requires `mlt_criterion='s'` and `demixing=false`"
             return false
         end
 

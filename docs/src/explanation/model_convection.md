@@ -58,6 +58,29 @@ where $k_v \approx 1/\sqrt{2\pi}$ is the von Kármán constant and $z$ is the he
 
 $\alpha_\text{MLT}$ is a dimensionless mixing-length efficiency parameter, analogous to that used in stellar structure models [joyce_mlt_2023](@citep); it is currently fixed at $\alpha_\text{MLT}=1$. In practice the resulting temperature structure and convective flux are not sensitive to the specific choice of $\lambda$ parametrisation.
 
+## Moist convection
+
+A parcel which contains water vapour condenses part of it on the way up, and the released heat warms the parcel. Its temperature then falls more slowly than on the dry adiabat. AGNI includes this effect when `physics.convection_moist = true`. The scheme treats H$_2$O only, and it assumes that the condensate leaves the parcel at once (a pseudoadiabat).
+
+At each cell edge, a parcel starts from the cell below. It first follows the dry gradient $\nabla_\text{ad}$. From its condensation level onwards, it follows [graham_multispecies_2021](@citep)
+```math
+\nabla_\text{moist} = \frac{x_d + x_v \, \beta}{x_d \, C_p / R + x_v \, \beta \, \gamma}
+\quad \text{with} \quad
+\beta = \frac{L}{R T}, \quad
+\gamma = \frac{d \ln p_\text{sat}}{d \ln T}
+```
+where $x_v = p_\text{sat}/p$ and $x_d = 1 - x_v$ are the mole fractions of the vapour and of the dry gases, $C_p$ is the molar heat capacity of the mixture, and $L$ is the molar latent heat. Equation 1 of the paper has $\beta^2$ in place of $\beta\gamma$. The two agree for an ideal vapour, because of the Clausius-Clapeyron relation. The tabulated saturation curve of real steam is less steep than that at high pressures, so AGNI uses the slope of its table. The mean gradient of the parcel between the two cells replaces $\nabla_\text{ad}$ in the stability criterion and in the equations of mixing-length theory.
+
+A rising parcel also carries more vapour than its surroundings. This multiplies the convective heat flux by
+```math
+f = 1 + \frac{x_v \, \beta \, \gamma \, R}{x_d \, C_p}
+```
+averaged over the path of the parcel, where the unsaturated part counts as $f = 1$. The factor diverges for pure steam, so it is limited to 1000. This has a small effect on the temperatures, because the flux is very sensitive to $\nabla_T - \nabla_\text{moist}$. The convective velocity depends on the temperatures alone. It does not include the effect of the vapour on the density of the parcel, which stabilises atmospheres that are rich in H$_2$.
+
+The parcel contains the H$_2$O that reaches its cell from below, before rainout and before rain evaporates into the cell, limited by saturation at the temperature of each cell on the way (if `coldtrap = true`). Without condensation, for example above the critical point of water at 647 K, the scheme is identical to the dry one.
+
+This option needs `rainout = true` and the Schwarzschild criterion. It must not be used with `latent_heat = true`, which describes the same heat in a different way (see [Phase change in the atmosphere](@ref)).
+
 ## Eddy diffusion coefficient $K_{zz}$
 
 AGNI calculates the vertical eddy diffusion coefficient $K_{zz}$ (units of m² s⁻¹) to parameterise vertical mixing processes in the atmosphere. This coefficient is used by chemical kinetics codes (e.g. VULCAN). Three parametrisations are available, selectable via the `Kzz_type` configuration parameter:

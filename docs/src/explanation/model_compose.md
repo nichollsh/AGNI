@@ -34,6 +34,8 @@ In condensing regions $F_\text{lat}$ is positive (heat is released); in evaporat
 
 The condensation timescale $t_\text{cond}$ represents the microphysics of cloud formation. AGNI uses a representative fixed value. Precipitation in deep atmospheres typically re-evaporates before reaching the surface, analogous to *virga* clouds on Earth.
 
+Alternatively, the heat of condensation of H$_2$O can be included in rising parcels of gas (see [Moist convection](@ref)). The two schemes must not be used together.
+
 Latent heats and thermodynamic properties are described in [Thermodynamics and EOS](@ref).
 
 ## Equilibrium chemistry

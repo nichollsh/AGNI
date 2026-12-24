@@ -537,6 +537,12 @@ module solve_energy
             return false
         end
 
+        # Validate options for moist convection (which must not count latent heat twice)
+        if atmos.mlt_moist && convect && (latent || !rainout)
+            @warn "Moist convection requires rainout, and must not be used with `latent`"
+            return false
+        end
+
         # Warn user about frequency of composition calculations...
         if compose_jac && (rainout || chem || oceans)
             @warn "Expect slow forward-model evaluations"
