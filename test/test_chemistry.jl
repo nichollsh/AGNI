@@ -606,6 +606,54 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
 
 
     # -------------
+    # Test where rain stops to evaporate: S2 rain at 1263 K, where the condensation of S2
+    # starts to fade out, and the rain of other gases at their critical point
+    # -------------
+    @testset "sat_aloft_rain_ends_in_hot_layers" begin
+        for (gas, tmp_cloud, tmp_deep, evaporates) in [
+                    ("S2",  800.0, 1262.0, true),
+                    ("S2",  800.0, 1264.0, false),  # condensation of S2 fades out here
+                    ("S2",  800.0, 1320.0, false),  # above the critical point of sulfur
+                    ("H2O", 350.0,  640.0, true),   # 7 K below the critical point of water
+                    ("H2O", 350.0,  650.0, false),
+                ]
+            @testset "$gas $tmp_deep K" begin
+                atmos = atmosphere.Atmos_t()
+                atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, spfile_name,
+                                toa_heating, 1.0, 0.0, theta, tmp_deep, gravity, radius,
+                                nlev, p_surf, p_top, Dict(gas=>0.5, "N2"=>0.5), "",
+                                condensates=[gas], evap_efficiency=0.01,
+                                check_integrity=false)
+                atmosphere.allocate!(atmos,"")
+
+                # Rain cloud above 2 bar and hot, dry layers below it
+                deep = atmos.p .> 2e5
+                @. atmos.tmp = ifelse(deep, tmp_deep, tmp_cloud)
+                atmosphere.calc_layer_props!(atmos)
+                chemistry._sat_aloft!(atmos)
+
+                rain = sum(atmos.cond_yield[gas][.!deep])
+                @test rain > 100.0      # kg/m2
+                if evaporates
+                    # Dry layers take up gas, and the rain that is left reaches the surface
+                    @test minimum(atmos.cond_yield[gas][deep]) < 0.0
+                    @test maximum(atmos.gas_vmr[gas][deep]) > 0.501
+                    @test isapprox(sum(atmos.cond_yield[gas]), atmos.cond_accum[gas];
+                                                                atol=1e-9*rain)
+                else
+                    # The rain is lost, and the deep layers keep their composition
+                    @test all(iszero, atmos.cond_yield[gas][deep])
+                    @test all(isapprox.(atmos.gas_vmr[gas][deep], 0.5; rtol=1e-9))
+                    @test iszero(atmos.cond_accum[gas])
+                end
+
+                atmosphere.deallocate!(atmos)
+            end
+        end
+    end
+
+
+    # -------------
     # Test warning for VMR sum deviation in normalise_vmrs!
     # -------------
     @testset "normalise_vmrs_warning" begin

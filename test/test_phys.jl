@@ -145,6 +145,32 @@ const lookup_rho = AGNI.consts._lookup_rho
         end
     end
 
+    # The condensation of S2 fades out over the last 50 K below the critical point, because an
+    # abrupt end leaves a layer that cools through 1313 K without a steady state
+    @testset "S2_condensation_fades_out_below_the_critical_point" begin
+        S2 = species.load_gas("$RES_DIR/thermodynamics/", "S2", false, false)
+        psat(T) = species.get_Psat(S2, T) / 1e5
+        liquid(T) = species._psat_S2_liquid(T) / 1e5
+
+        # The curve stays the one over liquid sulfur up to 1263 K (67 bar)
+        @test isapprox(psat(1262.9), liquid(1262.9); rtol=1e-3)
+        @test isapprox(psat(1263.0), 67.0; rtol=5e-3)
+
+        # From there, ln(p) is linear in temperature up to 10000 bar at the critical point
+        @test isapprox(psat(1288.0), sqrt(67.0 * 1e4); rtol=5e-3)
+        @test isapprox(psat(1313.0), 1e4; rtol=1e-6)
+        @test psat(1288.0) > 9 * liquid(1288.0)     # the curve alone gives 81 bar
+
+        # Without a step: at most 11 % in pressure between two points of the curve
+        @test all(diff(S2.sat_P[S2.sat_T .> 1200.0]) .< log10(1.11))
+        @test all(diff(S2.sat_P[S2.sat_T .> 500.0]) .> 0)
+
+        # A curve that ends below 1263 K does not change
+        S2.sat_T = [600.0, 700.0, 717.15]; S2.sat_P = [1.0, 2.0, 3.0]
+        species.fade_sat_S2!(S2)
+        @test isapprox(S2.sat_P, [1.0, 2.0, 3.0]; rtol=1e-12)
+    end
+
     # The data files of all gases must be as new as the record that `get_data.sh` downloads,
     # because older files have other saturation curves
     @testset "data_files_older_than_the_downloaded_record_are_refused" begin
