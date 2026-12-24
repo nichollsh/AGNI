@@ -429,10 +429,10 @@ module species
     **Continue the S2 saturation curve from the end of the data to the critical point.**
 
     Without this, S2 cannot condense above 717.15 K. A layer that cools through this
-    temperature with more than 0.033 bar of S2 then has no steady state.
+    temperature with more than 0.033 bar of S2 can then have no steady state.
 
     Arguments:
-    - `gas::Gas_t`              S2, with a saturation curve that ends at 717.15 K
+    - `gas::Gas_t`              S2, with a saturation curve that ends below 720 K
     """
     function extend_sat_S2!(gas::Gas_t)
         gas.T_crit = 1313.0     # critical point of sulfur, Rau et al. (1973)
@@ -448,8 +448,8 @@ module species
     Raises the saturation pressure from the curve at `TMP_FADE_S2` to 10000 bar at the end
     of the curve, with ln(p) linear in temperature. A layer that cools through the critical
     point then loses its S2 gradually and not in one step. This is a numerical rule: the
-    pressures exceed the critical pressure of sulfur (182 bar). S2 rain ends at
-    `TMP_FADE_S2`, see `chemistry._sat_aloft!`.
+    pressures exceed the critical pressure of sulfur (182 bar). S2 rain can evaporate only
+    below `TMP_FADE_S2`, see `chemistry._sat_aloft!`.
 
     Arguments:
     - `gas::Gas_t`              S2, with its saturation curve

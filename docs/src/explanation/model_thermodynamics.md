@@ -85,9 +85,9 @@ The S$_2$ data end at 717.15 K, where they follow Eq. 5 of [zahnle_hazes_2016](@
 ```
 This is a fit within 0.07% to the reaction 2 S(l) = S$_2$(g) in the JANAF tables [JANAF](@citep). A cubic polynomial in $1/T$ connects it to the data between 717.15 K and 800 K, without a step in pressure or slope.
 
-Condensation must not end abruptly at the critical point. A layer with more than 95 bar of S$_2$ would keep all of it just above 1313 K and lose most of it just below. A column that cools past this point can have no steady state in between, and the solver then does not converge. AGNI therefore fades out the condensation of S$_2$: between 1263 K and 1313 K, the saturation pressure rises from 67 bar to 10000 bar, with $\ln p^\text{sat}$ linear in $T$. S$_2$ rain that falls into a layer hotter than 1263 K is removed, like the rain of other gases in layers above their critical points. This is a numerical rule, not a measured property of sulfur.
+Condensation must not end abruptly at the critical point. At 1313 K the curve is at 95 bar. A layer with more S$_2$ than this would keep all of it just above 1313 K and lose the excess just below. A column that cools past this point can have no steady state in between, and the solver then does not converge. AGNI therefore fades out the condensation of S$_2$: between 1263 K and 1313 K, the saturation pressure rises from 67 bar to 10000 bar, with $\ln p^\text{sat}$ linear in $T$. S$_2$ rain can evaporate only in layers colder than 1263 K. A hotter layer that does not condense S$_2$ itself removes the rain, as layers above the critical point do for other gases. This is a numerical rule, not a measured property of sulfur.
 
-The curve treats S$_2$ as the only sulfur gas and as an ideal gas. Real sulfur vapour also holds S$_3$ to S$_8$, which AGNI does not form from S$_2$ when it calculates condensation. S$_2$ is only 3% of the saturated vapour at 718 K and 60% at 1273 K [rau_vapour_1973](@citep), so the model places the base of a sulfur cloud at too high a temperature.
+The curve treats S$_2$ as the only sulfur gas and as an ideal gas. Real sulfur vapour also holds S$_3$ to S$_8$, which AGNI does not form from S$_2$ when it calculates condensation. S$_2$ is only 3% of the saturated vapour at 718 K and 60% at 1273 K [rau_vapour_1973](@citep), so the model places the base of a sulfur cloud at too high a temperature. The S$_2$ data hold no latent heat, so the condensation of S$_2$ releases no heat in AGNI.
 
 ## Latent heat
 
@@ -97,7 +97,7 @@ AGNI implements temperature-dependent $L(T)$ via tabulated empirical reference d
 - Water: [IAPWS95](@citep) and [feistel_ice_2006](@citep) (below the triple point)
 - Other species: [coker_thermo_2007](@citep)
 
-For gases not covered by these data, $L = 0$ is assumed (i.e. no condensation). Data are interpolated at runtime.
+For gases not covered by these data, $L = 0$ is assumed (i.e. their phase changes release no heat). Data are interpolated at runtime.
 
 See [Composition and chemistry](@ref) for how these thermodynamic properties are applied to the condensation and phase-change scheme.
 
