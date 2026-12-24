@@ -365,6 +365,11 @@ module species
             end # /NetCDF
             end # /MinLevelLogger
 
+            # The S2 data end at 717.15 K, far below the critical point of sulfur
+            if (formula == "S2") && !gas.no_sat && (last(gas.sat_T) < 720.0)
+                extend_sat_S2!(gas)
+            end
+
             # Some data files have a saturation curve but no known critical point.
             # Take the critical point to be the highest T of the saturation curve.
             if !gas.no_sat && (gas.T_crit <= minimum(gas.sat_T))
@@ -389,6 +394,47 @@ module species
         return gas
     end # end load_gas
     export load_gas
+
+    """
+    **Saturation pressure of S2 over liquid sulfur between 717.15 K and 1313 K.**
+
+    From 800 K on, this is a fit within 0.07 % to the reaction 2 S(l) = S2(g) in the
+    NIST-JANAF tables S-004 and S-012, for an ideal gas. A cubic in 1000/T connects it, in
+    value and slope, to Eq. 5 of Zahnle et al. (2016) at 717.15 K, where the data end.
+
+    Arguments:
+    - `t::Float64`              temperature [K]
+
+    Returns:
+    - `p::Float64`              saturation pressure [Pa]
+    """
+    function _psat_S2_liquid(t::Float64)::Float64
+        x::Float64 = 1000.0 / t
+        ln_p::Float64 = 0.0     # ln(p/bar)
+        if t < 800.0
+            ln_p = 74.52126 - 152.62042*x + 108.68439*x^2 - 28.19766*x^3
+        else
+            ln_p = 38.848 - 15581.7/t - 3.1234*log(t)
+        end
+        return 1.0e5 * exp(ln_p)
+    end
+
+    """
+    **Continue the S2 saturation curve from the end of the data to the critical point.**
+
+    Without this, S2 cannot condense above 717.15 K. A layer that cools through this
+    temperature with more than 0.033 bar of S2 then has no steady state.
+
+    Arguments:
+    - `gas::Gas_t`              S2, with a saturation curve that ends at 717.15 K
+    """
+    function extend_sat_S2!(gas::Gas_t)
+        gas.T_crit = 1313.0     # critical point of sulfur, Rau et al. (1973)
+        t_new = collect(717.5:0.5:gas.T_crit)
+        append!(gas.sat_T, t_new)
+        append!(gas.sat_P, log10.(_psat_S2_liquid.(t_new)))
+        return nothing
+    end
 
     """
     **Get gas saturation pressure for a given temperature.**
