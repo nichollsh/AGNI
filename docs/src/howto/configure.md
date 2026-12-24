@@ -60,6 +60,7 @@ the starting T(p) profile. Available descriptors:
 | Descriptor | Argument | Effect |
 |:-----------|:---------|:-------|
 | `dry`      | –        | Dry adiabatic lapse rate from the surface upwards |
+| `moist`    | –        | Path of a parcel that rises from the surface, with condensation of H$_2$O |
 | `str`      | `tmp`    | Isothermal stratosphere at temperature `tmp` |
 | `iso`      | `tmp`    | Set the whole atmosphere isothermal at `tmp` |
 | `csv`      | `pth`    | Load profile from a CSV file at path `pth` |

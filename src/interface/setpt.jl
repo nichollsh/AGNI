@@ -8,6 +8,7 @@ module setpt
     import ..consts: SMALLFLOAT
     import ..phys
     import ..species
+    import ..moist: lift_parcel
     import ..atmosphere
     import ..chemistry
     import ..guillot
@@ -80,6 +81,7 @@ module setpt
 
     Available commands:
     - `"dry"`: set to dry adiabat from surface
+    - `"moist"`: set to the path of a parcel that rises from the surface, with condensation of H2O
     - `"iso"` + value: set isothermal profile at specified temperature
     - `"str"` + value: apply isothermal stratosphere above tropopause
     - `"loglin"` + value: log-linear profile from surface to top temperature
@@ -115,6 +117,10 @@ module setpt
             if str_req == "dry"
                 # dry adiabat from surface
                 succ &= setpt.dry_adiabat!(atmos)
+
+            elseif str_req == "moist"
+                # moist adiabat from surface
+                succ &= setpt.moist_adiabat!(atmos)
 
             elseif str_req == "str"
                 # isothermal stratosphere
@@ -536,6 +542,45 @@ module setpt
         end
 
 
+        return true
+    end
+
+    """
+    **Set T(p) to the path of a rising parcel, with condensation of H2O.**
+
+    The parcel starts in the lowest cell, at the temperature of the dry adiabat. It follows the
+    dry gradient of `convection!` until its H2O condenses, and then the moist gradient (see
+    `moist.lift_parcel`), so the profile is neutral to moist convection. It is a good initial
+    guess for a solver when `mlt_moist=true`.
+
+    Arguments:
+    - `atmos::Atmos_t`      atmosphere struct instance to modify.
+
+    Returns:
+    - `Bool`                success status.
+    """
+    function moist_adiabat!(atmos::atmosphere.Atmos_t)::Bool
+        # Sets the lowest cell, and is the result when there is no H2O
+        setpt.dry_adiabat!(atmos) || return false
+        haskey(atmos.gas_dat, "H2O") || return true
+
+        # Composition of the parcel
+        h2o = atmos.gas_dat["H2O"]
+        dry::Array{String,1} = filter(!=("H2O"), atmos.gas_names)
+        dry_dat = [atmos.gas_dat[g] for g in dry]
+        x_dry::Array{Float64,1} = [atmos.gas_vmr[g][end] for g in dry]
+        ∇_ad::Float64 = 0.0
+
+        for i in range(start=atmos.nlev_c, stop=2, step=-1)
+            atmosphere.calc_single_cpkc!(atmos, i)
+            ∇_ad = phys.R_gas / (atmos.layer_μ[i] * atmos.layer_cp[i])
+            atmos.tmp[i-1], _ = lift_parcel(h2o, dry_dat, x_dry, atmos.gas_vmr["H2O"][end], ∇_ad,
+                                            atmos.tmp[i], atmos.p[i], atmos.p[i-1])
+            atmos.tmp[i-1] = max(atmos.tmp[i-1], atmos.tmp_floor)
+        end
+
+        atmosphere.set_tmpl_from_tmp!(atmos)
+        atmos.tmpl[end] = atmos.tmp_surf
         return true
     end
 
