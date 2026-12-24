@@ -94,6 +94,57 @@ const lookup_rho = AGNI.consts._lookup_rho
         @test species.get_Psat(H2O, 700.0) >= AGNI.consts.BIGFLOAT  # supercritical
     end
 
+    # S2 over liquid sulfur, from the end of the S2 data (717.15 K) to the critical point of
+    # sulfur (1313 K). Pressures are in bar.
+    @testset "S2_saturation_curve_continues_to_the_critical_point" begin
+        S2 = species.load_gas("$RES_DIR/thermodynamics/", "S2", false, false)
+        psat(T) = species.get_Psat(S2, T) / 1e5
+        liquid(T) = species._psat_S2_liquid(T) / 1e5
+        eq5(T) = exp(16.1 - 14000/T)     # Zahnle et al. (2016) over liquid sulfur
+
+        # The curve for the solver is the formula. It ends at the critical point of sulfur.
+        for T in (717.6, 800.0, 1000.0, 1262.0)
+            @test isapprox(psat(T), liquid(T); rtol=1e-4)
+        end
+        @test isapprox(S2.T_crit, 1313.0; atol=0.1)
+        @test species.get_Psat(S2, 1314.0) >= AGNI.consts.BIGFLOAT
+        @test all(diff(S2.sat_T) .> 0)
+
+        # NIST-JANAF table S-012: log10 Kf of S2(g), ideal gas at 1 bar. At 700 K the data
+        #    hold Eq. 5, which is 2.3 % below JANAF.
+        @test isapprox(psat(700.0), 10^-1.684; rtol=0.03)
+        @test isapprox(liquid(800.0), 10^-0.655; rtol=5e-3)
+        @test isapprox(liquid(882.117), 1.0; rtol=5e-3)
+        @test eq5(882.117) > 1.2     # Eq. 5 alone is 26 % too high
+
+        # NASA Glenn coefficients (McBride et al. 2002) of S2(g) and S(l), evaluated by hand
+        for (T, p) in ((717.15, 0.03258), (800.0, 0.2202), (1000.0, 5.388),
+                       (1200.0, 40.78), (1313.0, 93.98))
+            @test isapprox(liquid(T), p; rtol=0.02)
+        end
+        @test eq5(1200.0) > 1.9 * 40.78
+
+        # Below the measured pressure of all sulfur gases together: West & Menzies (1929) at
+        #    the boiling point, then Rau et al. (1973). Eq. 5 is above it at 1313 K.
+        for (T, p) in ((717.76, 1.013), (773.0, 2.08), (1023.0, 25.7),
+                       (1273.0, 146.4), (1313.0, 182.1))
+            @test 0.0 < liquid(T) < p
+        end
+        @test eq5(1313.0) > 182.1
+
+        # The data below 717.15 K stay: solid sulfur at 300 K, liquid at 600 K
+        @test isapprox(psat(300.0), exp(27.0 - 18500/300); rtol=1e-3)
+        @test isapprox(psat(600.0), eq5(600.0); rtol=1e-3)
+
+        # No step in pressure or slope where two parts of the curve meet. The slope across
+        #    the joint finds a step of 0.2 % in pressure.
+        slope(T, h) = (log(psat(T+h)) - log(psat(T-h))) / (1/(T+h) - 1/(T-h))
+        for T in (717.15, 800.0)
+            @test isapprox(slope(T, 1.0), slope(T-3, 2.0); rtol=0.02)
+            @test isapprox(slope(T+3, 2.0), slope(T-3, 2.0); rtol=0.01)
+        end
+    end
+
     # The data files of all gases must be as new as the record that `get_data.sh` downloads,
     # because older files have other saturation curves
     @testset "data_files_older_than_the_downloaded_record_are_refused" begin
