@@ -46,7 +46,7 @@ module energy
     - `C_d::Float64`        TKE exchange coefficient [dimensionless]
     """
     function eval_exchange_coeff(height::Float64, roughness::Float64)::Float64
-        return phys.k_vk^2 / log(max(height, roughness+ROUGHNESS_EPS)/roughness)
+        return (phys.k_vk / log(max(height, roughness+ROUGHNESS_EPS)/roughness))^2
     end
 
     """
