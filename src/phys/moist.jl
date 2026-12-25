@@ -91,9 +91,10 @@ module moist
     Returns:
     - `∇::Float64`          gradient dln(T)/dln(p) of the parcel
     - `f::Float64`          factor applied to the convective heat flux
+    - `wet::Vector{Bool}`   which of `vaps` condense
     """
     function saturated_gradient(vaps::Vector{Gas_t}, pure::Bool, ∇_dry::Float64,
-                                    t::Float64, p::Float64)::Tuple{Float64,Float64}
+                                    t::Float64, p::Float64)::Tuple{Float64,Float64,Vector{Bool}}
 
         # Mole fraction, latent heat, and slope of the saturation curve
         n::Int64 = length(vaps)
@@ -129,11 +130,11 @@ module moist
             for i in 1:n
                 (wet[i] && (count(wet) > 1) && (d*γ[i] + G)*∇ < 1.0) && (i_dry = i)
             end
-            i_dry == 0 && return ∇, min(1.0 + Q*∇_dry/d, FLUX_FAC_MAX)
+            i_dry == 0 && return ∇, min(1.0 + Q*∇_dry/d, FLUX_FAC_MAX), wet
             wet[i_dry] = false
         end
 
-        return ∇_dry, 1.0
+        return ∇_dry, 1.0, wet
     end
 
     """
@@ -148,7 +149,7 @@ module moist
     Arguments:
     - `vaps::Vector{Gas_t}`     gases that can condense
     - `wet::Vector{Bool}`       which of them are saturated
-    - `x_vap::Vector{Float64}`  mole fractions of `vaps` before any of them condensed
+    - `x_vap::Vector{Float64}`  mole fractions of `vaps` where none of `wet` has condensed yet
     - `rho::Function`           density `rho(x, t, p)` for the mole fractions `x` of `vaps`
     - `t::Float64`              temperature [K]
     - `p::Float64`              total pressure [Pa]
@@ -268,16 +269,22 @@ module moist
         load::Float64
     end
 
-    # Gradient and flux factor at s for y=ln(T)
-    function _gradient(path::Path_t, s::Float64, y::Float64)::Tuple{Float64,Float64}
-        return saturated_gradient(path.vaps[path.wet], path.pure && all(path.wet), path.∇_dry,
-                                    exp(y), path.p0*exp(-s))
+    # Gradient and flux factor at s for y=ln(T), and which gases condense there
+    function _gradient(path::Path_t, s::Float64, y::Float64)::Tuple{Float64,Float64,Vector{Bool}}
+        ∇, f, condenses = saturated_gradient(path.vaps[path.wet], path.pure && all(path.wet),
+                                                path.∇_dry, exp(y), path.p0*exp(-s))
+        wet::Vector{Bool} = copy(path.wet)
+        wet[path.wet] = condenses
+        return ∇, f, wet
     end
 
-    # Thermal expansion at s for y=ln(T). A pure vapour has no lighter gas to mix with.
-    function _expansion(path::Path_t, s::Float64, y::Float64)::Float64
+    # Thermal expansion at s for y=ln(T), if the gases `wet` condense and the others keep their
+    #    proportions. A pure vapour has no lighter gas to mix with.
+    function _expansion(path::Path_t, s::Float64, y::Float64,
+                        wet::Vector{Bool}=_gradient(path, s, y)[3])::Float64
         (isnothing(path.rho) || (path.pure && all(path.wet))) && return 1.0
-        return expansion(path.vaps, path.wet, path.x_vap, path.rho, exp(y), path.p0*exp(-s))
+        x = _mole_fractions(path.vaps, path.wet, path.x_vap, exp(y), path.p0*exp(-s))
+        return expansion(path.vaps, wet, x, path.rho, exp(y), path.p0*exp(-s))
     end
 
     # How far is a gas from saturation at s for y=ln(T)? This is 0 or less if it is saturated.
@@ -298,9 +305,9 @@ module moist
             s  = s_a + (i-1)*h
             k1, _ = _gradient(path, s, y)
             k2, _ = _gradient(path, s + h/2, y - k1*h/2)
-            k3, f_mid = _gradient(path, s + h/2, y - k2*h/2)
+            k3, f_mid, wet = _gradient(path, s + h/2, y - k2*h/2)
             k4, _ = _gradient(path, s + h, y - k3*h)
-            δ = _expansion(path, s + h/2, y - k2*h/2)
+            δ = _expansion(path, s + h/2, y - k2*h/2, wet)
             δ_sum += (δ - 1.0) * h
             δ_min = min(δ, δ_min)
             y -= (k1 + 2*k2 + 2*k3 + k4) * h/6
