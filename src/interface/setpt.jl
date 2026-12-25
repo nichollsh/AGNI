@@ -548,7 +548,8 @@ module setpt
     """
     **Set T(p) to the path of a rising parcel, with condensation.**
 
-    The parcel starts in the lowest cell, at the temperature of the dry adiabat. It follows the
+    The parcel starts in the lowest cell, at the temperature of the dry adiabat, with the gas that
+    this cell has before any rain (this resets the mixing ratios of all cells). It follows the
     dry gradient until a gas condenses, and then the moist gradient (see `moist.lift_parcel`).
     The profile is nearly neutral to moist convection, so it is a good initial guess for a
     solver when `mlt_moist=true`. This is the dry adiabat if there are no condensates.
@@ -560,6 +561,8 @@ module setpt
     - `Bool`                success status.
     """
     function moist_adiabat!(atmos::atmosphere.Atmos_t)::Bool
+        atmos.is_alloc && chemistry.reset_to_chem!(atmos)
+
         # Sets the lowest cell, and is the result when nothing condenses
         setpt.dry_adiabat!(atmos) || return false
         isempty(atmos.condensates) && return true
@@ -569,9 +572,8 @@ module setpt
         x_bot::Vector{Float64} = [atmos.gas_vmr[c][end] for c in atmos.condensates]
         pure::Bool = all(atmos.gas_vmr[g][end] <= 0.0
                             for g in atmos.gas_names if !(g in atmos.condensates))
-        n::Int64 = length(vaps)
-        x_i = zeros(Float64, n); x_vap = zeros(Float64, n); c_vap = zeros(Float64, n)
-        c_mol::Float64 = 0.0; tmp_par::Float64 = 0.0
+        x_i = zeros(Float64, length(vaps)); x_vap = similar(x_i); c_vap = similar(x_i)
+        c_mol::Float64 = 0.0; c_dry::Float64 = 0.0; tmp_par::Float64 = 0.0
 
         for i in range(start=atmos.nlev_c, stop=2, step=-1)
 
@@ -583,14 +585,16 @@ module setpt
                 c_vap[j] = species.get_Cp(vaps[j], atmos.tmp[i]) * vaps[j].mmw
             end
 
-            # Molar heat capacity of the parcel. The other gases have that of the cell.
+            # Molar heat capacity of the parcel. Its other gases have that of the same gases in
+            #    the cell, or in the cell below if this one has none.
             if pure
-                c_mol = sum(@. c_vap * (x_vap / $sum(x_vap)))
+                c_mol = sum(c_vap .* x_vap) / sum(x_vap)
             else
                 atmosphere.calc_single_cpkc!(atmos, i)
-                c_mol = (1-sum(x_vap)) * atmos.layer_μ[i] * atmos.layer_cp[i]
-                c_mol += sum(@. ((x_vap-x_i) - (x_vap*$sum(x_i) - x_i*$sum(x_vap))) * c_vap)
-                c_mol /= 1-sum(x_i)
+                if sum(x_i) < 1.0 - 1e-9
+                    c_dry = (atmos.layer_μ[i]*atmos.layer_cp[i] - sum(x_i .* c_vap)) / (1.0 - sum(x_i))
+                end
+                c_mol = (1.0 - sum(x_vap)) * c_dry + sum(x_vap .* c_vap)
             end
 
             tmp_par, _ = lift_parcel(vaps, pure, x_bot, phys.R_gas/c_mol,
