@@ -200,7 +200,7 @@ end
 #    returns T at p1, and for the parts with and without convection: the length, the mean expansion.
 function _fine_path(vaps::Vector, x0::Vector, rho, ∇_dry::Float64, t0::Float64, p0::Float64,
                         p1::Float64, load::Float64; n::Int=4000)
-    y = log(t0); h = log(p0/p1)/n; len = [0.0, 0.0]; δ_sum = [0.0, 0.0]
+    y = log(t0); h = log(p0/p1)/n; len = [0.0, 0.0]; δ_sum = [0.0, 0.0]; δ_min = 1.0
     function slope(y, s)
         ∇, f, wet = AGNI.moist.saturated_gradient(vaps, false, ∇_dry, exp(y), p0*exp(-s))
         δ = AGNI.moist.expansion(vaps, wet, x0, rho, exp(y), p0*exp(-s))
@@ -209,9 +209,9 @@ function _fine_path(vaps::Vector, x0::Vector, rho, ∇_dry::Float64, t0::Float64
     end
     for i in 1:n
         ∇, δ = slope(y - slope(y, (i-1)*h)[1]*h/2, (i-0.5)*h)
-        y -= ∇*h; j = δ < 0.0 ? 2 : 1; len[j] += h; δ_sum[j] += δ*h
+        y -= ∇*h; j = δ < 0.0 ? 2 : 1; len[j] += h; δ_sum[j] += δ*h; δ_min = min(δ, δ_min)
     end
-    return exp(y), len, δ_sum ./ max.(len, 1e-99)
+    return exp(y), len, δ_sum ./ max.(len, 1e-99), δ_min
 end
 
 # Parcel in small steps, from its moles and its energy (heat capacity R/∇_dry per mole). No vapour can
@@ -928,6 +928,17 @@ end
 
     # Where ice melts, a parcel in the layer without convection gets lighter, and outside of the layer
     #    heavier. It then stays at δ=0, and its gradient hardly depends on the flux.
+
+    @testset "lowest_expansion_on_the_path" begin
+        # it sets the speed without mixing, and can lie at a kink of the saturation curve
+        gases = _moist_column(Dict("S2"=>0.1, "CO2"=>0.1, "H2"=>0.8), 300.0, 1.0; nlev=16, condensates=["S2", "CO2"]).gas_dat
+        for (name, t0, x0) in (("S2", 1266.0, 0.005), ("CO2", 230.0, 0.004))
+            v = [gases[name]]; rho = _rho_ideal(v, gases["H2"].mmw); p0 = species.get_Psat(v[1], t0)/x0
+            δ_ref = _fine_path(v, [x0], rho, 0.28, t0, p0, p0*exp(-1.0), 0.0; n=20000)[4]
+            @test isapprox(lift_parcel(v, false, [x0], 0.28, t0, p0, p0*exp(-1.0); rho=rho)[4], δ_ref; atol=0.003)
+        end
+    end
+
     @testset "parcel_stays_at_the_edge_of_a_layer" begin
         gases = _moist_column(Dict("H2O"=>0.1, "H2"=>0.9), 300.0, 1.0; nlev=16).gas_dat
         v = [gases["H2O"]]; rho = _rho_ideal(v, gases["H2"].mmw); p0 = 100403.434; p1 = p0*exp(-0.12)
