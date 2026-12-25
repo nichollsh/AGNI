@@ -230,7 +230,7 @@ module species
                 end
                 created = ds["created"][1]
                 if created < MIN_DATA_VERSION
-                    @warn("Data file ($formula) is outdated ($created < $MIN_DATA_VERSION)")
+                    @warn("Data file '$fpath' is outdated ($created < $MIN_DATA_VERSION). Try: \$ ./src/get_data.sh thermodynamics")
                     gas.fail = true
                     return gas
                 end
