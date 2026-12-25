@@ -338,6 +338,8 @@ module energy
 
         # convect
         fill!(atmos.flux_cdry, 0.0)
+        fill!(atmos.mask_stop, false)
+        atmos.num_heavy = 0
 
         # latent heating
         fill!(atmos.flux_l, 0.0)
