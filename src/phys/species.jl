@@ -30,37 +30,44 @@ module species
     # Temperature above which the condensation of S2 fades out [K], see `fade_sat_S2!`
     const TMP_FADE_S2::Float64 = 1263.0
 
-    # Saturation curves over liquid and over ice, see `_psat_two_phase`. Per gas: critical T [K],
-    #    critical p [bar], triple point T [K], liquid terms (n, k), ice pieces (T_min [K], A0, A1, ...)
+    # Saturation curves over liquid and over ice, see `_psat_two_phase` and `_heat_two_phase`. Per gas:
+    #    critical T [K], critical p [bar], triple point T [K], liquid terms (n, k),
+    #    ice pieces (T_min [K], A0, A1, ...), heat of evaporation (h [kJ/mol], k)
     const SAT_FITS = Dict(
         "CO2" => (304.1282, 73.773, 216.592,
             [(-5.867399338, 0.983), (-7.1096955, 1.322), (11.022781986, 1.488),
              (4.826076405, 2.807), (-6.240803383, 3.571), (-6.700964257, 1.941)],
             [[40.0, 14.76, -2571.0, -77810.0, 4325000.0, -120700000.0, 1350000000.0],
-             [194.7, 18.61, -4154.0, 104100.0]]),
+             [194.7, 18.61, -4154.0, 104100.0]],
+            [(14.83, 0.32), (17.27, 0.7), (-9.171, 1.3), (4.451, 3.5)]),
         "NH3" => (405.56, 113.65, 195.495,
             [(-7.2257, 1.0), (1.4263, 1.5), (-0.59642, 2.0), (-2.798, 3.6),
              (-3.7869, 15.5)],
-            [[15.0, 15.96, -3537.0, -33100.0, 1742000.0, -29950000.0]]),
+            [[15.0, 15.96, -3537.0, -33100.0, 1742000.0, -29950000.0]],
+            [(23.871, 0.36), (16.305, 0.7), (-11.53, 1.6), (14.037, 6.0)]),
         "SO2" => (430.64, 78.866, 197.7,
             [(-7.303, 1.0), (1.9794, 1.5), (-2.078, 2.2), (-3.5446, 4.7),
              (0.51776, 6.0)],
-            [[15.0, 15.6, -3508.0, -94010.0, 4152000.0, -69460000.0]]),
+            [[15.0, 15.6, -3508.0, -94010.0, 4152000.0, -69460000.0]],
+            [(51.469, 0.45), (-14.077, 0.6), (-3.471, 1.6), (18.272, 6.0)]),
         "CH4" => (190.564, 45.992, 90.6941,
             [(-0.365117512, 0.935), (-7.477611036, 1.03), (2.82187858, 1.204),
              (-0.31382771, 3.176), (-14.1811662, 5.616), (13.108117274, 5.744)],
-            [[15.0, 10.51, -1110.0, -4341.0, 103500.0, -791000.0]]),
+            [[15.0, 10.51, -1110.0, -4341.0, 103500.0, -791000.0]],
+            [(7.402, 0.32), (9.051, 0.7), (-7.164, 1.3), (8.373, 8.0)]),
         "O2" => (154.581, 50.43, 54.361,
             [(-7.645535357, 1.019), (2.42142887, 1.177), (9.642620061, 2.44),
              (-10.09482287, 2.493), (-1.685668959, 5.646), (1.277640761, 10.887)],
             [[10.0, 15.41, -1148.0, 334.9, 60.21],
              [23.8, 13.35, -1012.0, -2971.0, 29260.0],
-             [43.8, 10.18, -803.5, -7080.0, 75530.0]]),
+             [43.8, 10.18, -803.5, -7080.0, 75530.0]],
+            [(7.369, 0.34), (9.685, 0.9), (-9.764, 1.3), (2.295, 4.0)]),
         "H2S" => (373.1, 90.0, 187.7,
             [(-6.761826098, 1.003), (-0.00598821, 1.146), (-6.88263764, 1.668),
              (-2.825455088, 4.886), (7.704835507, 1.558), (1.741789151, 9.098)],
             [[0.0, 12.98, -2707.0],
-             [126.2, 8.933, -726.0, -350400.0, 27240000.0, -858200000.0]]),
+             [126.2, 8.933, -726.0, -350400.0, 27240000.0, -858200000.0]],
+            [(32.578, 0.45), (-29.937, 1.2), (21.757, 1.3), (-0.606, 3.5)]),
     )
 
     # Pressure limits for EOS evaluation (should be consistent with NetCDF data files)
@@ -401,11 +408,13 @@ module species
             end # /NetCDF
             end # /MinLevelLogger
 
-            # The data of these gases are up to 4 times wrong at their critical point
+            # The data of these gases are up to 4 times wrong, and have no heat of melting over ice
             if haskey(SAT_FITS, formula) && !gas.no_sat
                 gas.T_crit, _, gas.T_trip = SAT_FITS[formula]
                 gas.sat_T = [collect(0.5:0.1:gas.T_crit-0.05); gas.T_crit]
                 gas.sat_P = log10.(max.(_psat_two_phase.(formula, gas.sat_T), 1e-20))
+                gas.lat_T = copy(gas.sat_T)
+                gas.lat_H = _heat_two_phase.(formula, gas.lat_T) / gas.mmw
             end
 
             # The S2 data end at 717.15 K, far below the critical point of sulfur
@@ -458,7 +467,7 @@ module species
     - `p::Float64`              saturation pressure [Pa], zero when colder than the data
     """
     function _psat_two_phase(formula::String, t::Float64)::Float64
-        t_crit, p_crit, t_top, liquid, ice = SAT_FITS[formula]
+        t_crit, p_crit, t_top, liquid, ice, _ = SAT_FITS[formula]
         p_liquid(x) = 1e5 * p_crit * exp(t_crit/x * sum(n * (1 - x/t_crit)^k for (n,k) in liquid))
         if t >= t_top
             return p_liquid(t)
@@ -474,6 +483,39 @@ module species
             t_top = t_min
         end
         return 0.0
+    end
+
+    """
+    **Heat of evaporation or sublimation that belongs to `_psat_two_phase`.**
+
+    Over liquid this is L = sum(h * (1-T/T_crit)^k), a fit to the equations of state of
+    `_psat_two_phase` within 0.3 %. Over ice it is the Clapeyron equation, L = R T^2 dln(p)/dT * dz.
+    Here dz is the volume change in units of RT/p, and 1-dz is proportional to p. Its value at the
+    triple point follows from the curve over liquid.
+
+    Arguments:
+    - `formula::String`         a gas in `SAT_FITS`
+    - `t::Float64`              temperature [K]
+
+    Returns:
+    - `L::Float64`              heat [J mol-1], constant when colder than the data
+    """
+    function _heat_two_phase(formula::String, t::Float64)::Float64
+        t_crit, _, t_trip, _, ice, heat = SAT_FITS[formula]
+        L_liquid(x) = 1e3 * sum(h * (1 - x/t_crit)^k for (h,k) in heat)
+        if t >= t_trip
+            return L_liquid(t)
+        end
+
+        dt = 0.01
+        p(x) = _psat_two_phase(formula, x)
+        slope = log(p(t_trip + dt) / p(t_trip)) / dt
+        c = 1 - L_liquid(t_trip + dt/2) / (R_gas * (t_trip + dt/2)^2 * slope)
+
+        t = max(t, first(first(ice)), 1.0)
+        _, a... = last(filter(piece -> t >= first(piece), ice))
+        L_ideal = -R_gas * sum((i-1) * a[i] / t^(i-2) for i in 2:length(a))
+        return L_ideal * (1 - c * p(t) / p(t_trip))
     end
 
     """
