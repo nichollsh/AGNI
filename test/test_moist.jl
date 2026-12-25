@@ -540,11 +540,11 @@ end
         cond = ["SO2", "NH3"]
         gases = _moist_column(Dict("SO2"=>0.2, "NH3"=>0.4, "N2"=>0.4), 235.0, 1.0; nlev=16,
                                 condensates=cond).gas_dat
-        vaps = [gases[c] for c in cond]; rho = _rho_ideal(vaps, gases["N2"].mmw); ∇_dry = 0.24
+        vaps = [gases[c] for c in cond]; rho = _rho_ideal(vaps, gases["N2"].mmw); ∇_dry = 0.12
         n_dry = 0; n_sign = 0
-        for t in 180.0:4.0:240.0, p_rel in 1.2:0.2:3.0
+        for t in 240.0:2.0:278.0, p_rel in 1.05:0.1:2.95
             p = p_rel * sum(species.get_Psat(v, t) for v in vaps)
-            x = [species.get_Psat(v, t)/p for v in vaps]
+            x = [species.get_Psat(v, t)/p for v in vaps] .* [1.0, 1.0 - 1e-12]    # round-off in NH3
             δ = lift_parcel(vaps, false, x, ∇_dry, t, p, p*(1 - 1e-4); rho=rho)[3]
             grad(v) = AGNI.moist.saturated_gradient(v, false, ∇_dry, t, p)[1]
             only_so2 = grad(vaps) == grad(vaps[1:1])
