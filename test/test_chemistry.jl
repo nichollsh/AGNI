@@ -621,7 +621,7 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
                 atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, spfile_name,
                                 toa_heating, 1.0, 0.0, theta, tmp_deep, gravity, radius,
                                 nlev, p_surf, p_top, Dict(gas=>0.5, "N2"=>0.5), "",
-                                condensates=[gas], evap_efficiency=0.01,
+                                condensates=[gas], evap_efficiency=1e-4,
                                 check_integrity=false)
                 atmosphere.allocate!(atmos,"")
 
@@ -637,6 +637,7 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
                     # Dry layers take up gas, and the rain that is left reaches the surface
                     @test minimum(atmos.cond_yield[gas][deep]) < 0.0
                     @test maximum(atmos.gas_vmr[gas][deep]) > 0.501
+                    @test 0.0 < atmos.cond_accum[gas] < rain
                     @test isapprox(sum(atmos.cond_yield[gas]), atmos.cond_accum[gas];
                                                                 atol=1e-9*rain)
                 else
