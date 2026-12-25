@@ -235,6 +235,7 @@ module moist
         wet::Vector{Bool} = [is_wet(i, s) for i in eachindex(vaps)]
         path = Path_t(vaps, wet, pure, x_vap, ∇_dry, p0, s1, rho, load)
         y::Float64 = log(t_dry(s))
+        wet .|= _joins(path, s, y)      # saturated apart from round-off
         f::Float64 = 1.0    # mean over the path, of which only the saturated part condenses
         δ_sum::Float64 = 0.0; δ_min::Float64 = 1.0; stop::Float64 = 0.0
 
