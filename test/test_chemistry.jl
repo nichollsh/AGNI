@@ -654,6 +654,40 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
 
 
     # -------------
+    # Rain in a hot layer at low pressure (water at 400 K: 2.5 bar) displaces at most the dry gas
+    # -------------
+    @testset "sat_aloft_evaporation_keeps_mole_fractions_physical" begin
+        for (mix, efficiency) in [
+                    (Dict("H2O"=>0.7, "N2"=>0.3),               0.05),
+                    (Dict("H2O"=>0.7, "N2"=>0.3),               1.0),
+                    (Dict("H2O"=>0.6, "NH3"=>0.3, "N2"=>0.1),   1.0),   # both evaporate
+                ]
+            atmos = atmosphere.Atmos_t()
+            atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, spfile_name,
+                            toa_heating, 1.0, 0.0, theta, 600.0, gravity, radius,
+                            nlev, 1.0, p_top, mix, "",
+                            condensates=[g for g in keys(mix) if g != "N2"],
+                            evap_efficiency=efficiency, check_integrity=false)
+            atmosphere.allocate!(atmos,"")
+
+            # Cold cloud above 0.1 bar, and hot dry layers below it
+            deep = atmos.p .> 1e4
+            @. atmos.tmp = ifelse(deep, 400.0, 150.0)
+            atmosphere.calc_layer_props!(atmos)
+            chemistry._sat_aloft!(atmos)
+
+            @test minimum(atmos.cond_yield["H2O"][deep]) < 0.0      # rain does evaporate
+            for g in atmos.gas_names
+                @test all(-1e-12 .<= atmos.gas_vmr[g] .<= 1 + 1e-12)
+            end
+            @test all(isapprox.(sum(atmos.gas_vmr[g] for g in atmos.gas_names), 1; atol=1e-9))
+
+            atmosphere.deallocate!(atmos)
+        end
+    end
+
+
+    # -------------
     # Test warning for VMR sum deviation in normalise_vmrs!
     # -------------
     @testset "normalise_vmrs_warning" begin
