@@ -29,12 +29,12 @@ const SEVERAL = Dict(
 # Allocated grey-gas column, which needs no spectral files
 function _moist_column(mix::Dict, tmp_surf::Float64, p_surf::Float64;
                         nlev::Int=50, p_top::Float64=1e-3, mlt_moist::Bool=true, s0::Float64=500.0,
-                        condensates::Array{String,1}=["H2O"], kwargs...)
+                        condensates::Array{String,1}=["H2O"], real_gas::Bool=false, kwargs...)
     atmos = atmosphere.Atmos_t()
     atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, "greygas",
                         s0, 1.0, 0.0, 60.0, tmp_surf, 10.0, 6.37e6,
                         nlev, p_surf, p_top, mix, "";
-                        condensates=condensates, real_gas=false, thermo_functions=true,
+                        condensates=condensates, real_gas=real_gas, thermo_functions=true,
                         mlt_moist=mlt_moist, kwargs...) || error("Failed to setup atmosphere")
     atmosphere.allocate!(atmos, ""; check_safe_gas=false) || error("Failed to allocate")
     return atmos
@@ -196,6 +196,24 @@ function _budget_layer(gases::Dict, ∇_dry::Float64, t0::Float64, p0::Float64, 
     end
 end
 
+# Saturated parcel in small steps of ln(p), with the flux `load`*K*g where warm gas is denser. This
+#    returns T at p1, and for the parts with and without convection: the length, the mean expansion.
+function _fine_path(vaps::Vector, x0::Vector, rho, ∇_dry::Float64, t0::Float64, p0::Float64,
+                        p1::Float64, load::Float64; n::Int=4000)
+    y = log(t0); h = log(p0/p1)/n; len = [0.0, 0.0]; δ_sum = [0.0, 0.0]
+    function slope(y, s)
+        ∇, f, wet = AGNI.moist.saturated_gradient(vaps, false, ∇_dry, exp(y), p0*exp(-s))
+        δ = AGNI.moist.expansion(vaps, wet, x0, rho, exp(y), p0*exp(-s))
+        x = [species.get_Psat(v, exp(y))/(p0*exp(-s)) for v in vaps]
+        return ∇ + (δ < 0.0)*load*∇_dry/(f*rho(x, exp(y), p0*exp(-s))), δ
+    end
+    for i in 1:n
+        ∇, δ = slope(y - slope(y, (i-1)*h)[1]*h/2, (i-0.5)*h)
+        y -= ∇*h; j = δ < 0.0 ? 2 : 1; len[j] += h; δ_sum[j] += δ*h
+    end
+    return exp(y), len, δ_sum ./ max.(len, 1e-99)
+end
+
 # Column of heavy vapour whose lowest cells are steeper than a moist parcel
 function _heavy_column(mix::Dict, t_surf::Float64, p_surf::Float64, ∇::Float64; kwargs...)
     atmos = _moist_column(mix, t_surf, p_surf; kwargs...)
@@ -278,13 +296,94 @@ end
             t1, f1 = lift_parcel(vaps, false, x, 0.27, t_surf, p[1], p[end])
             t2, f2 = lift_parcel(reverse(vaps), false, reverse(x), 0.27, t_surf, p[1], p[end])
             @test isapprox(t1, t2; rtol=1e-10) && isapprox(f1, f2; rtol=1e-8)
-            t = t_surf
+            t = t_surf; r = x ./ (1 - sum(x))       # moles per mole of dry gas
             for i in 1:40
-                x = [min(x[j], species.get_Psat(vaps[j], t)/p[i]) for j in eachindex(vaps)]
-                t = lift_parcel(vaps, false, x, 0.27, t, p[i], p[i+1])[1]
+                for _ in 1:40, j in eachindex(vaps)
+                    r[j] = min(r[j], species.get_Psat(vaps[j], t)/p[i] * (1 + sum(r)))
+                end
+                t = lift_parcel(vaps, false, r ./ (1 + sum(r)), 0.27, t, p[i], p[i+1])[1]
             end
             @test isapprox(t1, t; atol=0.05)
         end
+    end
+
+    # Two saturated gases in a dry gas, against the derivatives of their amounts per mole of dry
+    #    gas. Without the terms that couple the two gases, the result is wrong by over 1 %.
+    @testset "saturated_gases_are_coupled" begin
+        gases = _moist_column(SEVERAL["CO2 and H2S"][1], 230.0, 30.0; nlev=16, condensates=["CO2", "H2S"]).gas_dat
+        vaps = [gases[c] for c in ("CO2", "H2S")]; t = 170.05; ∇_dry = 0.25
+        p = sum(species.get_Psat(v, t) for v in vaps)/0.75
+        x(t, p) = [species.get_Psat(v, t)/p for v in vaps]
+        r(t, p) = x(t, p) ./ (1 - sum(x(t, p)))         # moles per mole of dry gas
+        _, β, γ = [getindex.(AGNI.moist.phase_change.(vaps, t), k) for k in 1:3]
+        dr_dT = (r(t + 0.1, p) .- r(t - 0.1, p)) ./ log((t + 0.1)/(t - 0.1))
+        dr_dp = (r(t, 1.001p) .- r(t, 0.999p)) ./ log(1.001/0.999)
+        ∇, f, wet = AGNI.moist.saturated_gradient(vaps, false, ∇_dry, t, p)
+        @test all(wet)
+        @test isapprox(f, 1 + ∇_dry*0.25*sum(β .* dr_dT); rtol=5e-3)
+        @test isapprox(∇, (1 - 0.25*sum(β .* dr_dp)) / (1/∇_dry + 0.25*sum(β .* dr_dT)); rtol=5e-3)
+        Q = sum(x(t, p) .* β .* γ)
+        @test !isapprox((0.25 + sum(x(t, p) .* β)) / (0.25/∇_dry + Q), ∇; rtol=0.01)
+    end
+
+    # A parcel of vapours without any other gas stays at the temperature where the saturation
+    #    pressures add up to the total pressure, in any order of the gases
+    @testset "vapours_without_other_gas" begin
+        gases = _moist_column(SEVERAL["CO2 and H2S"][1], 230.0, 30.0; nlev=16, condensates=["CO2", "H2S"]).gas_dat
+        for t in (170.0, 190.3, 220.7), order in (["CO2", "H2S"], ["H2S", "CO2"])
+            vaps = [gases[c] for c in order]
+            ps = [species.get_Psat(v, t) for v in vaps]; γ = [AGNI.moist.phase_change(v, t)[3] for v in vaps]
+            for p in (1.0, 0.3) .* sum(ps)
+                ∇, f, _ = AGNI.moist.saturated_gradient(vaps, true, 0.27, t, p)
+                @test isapprox(∇, sum(ps)/sum(ps .* γ); rtol=1e-9)
+                @test isapprox(f, AGNI.moist.FLUX_FAC_MAX)
+            end
+            t1, f1 = lift_parcel(vaps, true, ps ./ sum(ps), 0.27, t, sum(ps), 0.9*sum(ps))
+            @test isapprox(sum(species.get_Psat(v, t1) for v in vaps), 0.9*sum(ps); rtol=2e-3)
+            @test isapprox(f1, AGNI.moist.FLUX_FAC_MAX; rtol=1e-6)
+        end
+    end
+
+    # A gas in the list of condensates which the column does not contain changes nothing
+    @testset "absent_vapour_changes_nothing" begin
+        for (mix, t, p, ∇) in ((Dict("H2O"=>1.0, "NH3"=>0.0), 480.0, 17.0, 0.09),
+                                (Dict("H2O"=>0.3, "NH3"=>0.0, "H2"=>0.7), 480.0, 50.0, 0.27)), K in (Inf, 0.03, 0.0)
+            a, b = [_heavy_column(mix, t, p, ∇; nlev=30, p_top=0.5, mlt_kstop=K, condensates=c)
+                    for c in (["H2O"], ["H2O", "NH3"])]
+            @test maximum(a.flux_cdry) > 0.0
+            @test isapprox(a.flux_cdry, b.flux_cdry; rtol=1e-12) && (a.mask_c == b.mask_c)
+        end
+    end
+
+    # The rain of one gas enriches the others, so they condense earlier than their fraction in
+    #    the unsaturated parcel suggests
+    @testset "rain_enriches_the_other_vapours" begin
+        gases = _moist_column(SEVERAL["CO2 and H2S"][1], 230.0, 30.0; nlev=16, condensates=["CO2", "H2S"]).gas_dat
+        vaps = [gases[c] for c in ("CO2", "H2S")]; t0 = 180.0; ∇_dry = 0.25
+        p0 = species.get_Psat(vaps[1], t0)/0.25; x = [0.25, 0.98*species.get_Psat(vaps[2], t0)/p0]
+        enriched(t, p) = x[2]*(1 - species.get_Psat(vaps[1], t)/p)/(1 - x[1])
+        ratio(t, p) = enriched(t, p)*p/species.get_Psat(vaps[2], t)     # 1 at saturation
+        for lnp in (0.05, 0.1, 0.2)
+            p1 = p0*exp(-lnp)
+            t_one = lift_parcel(vaps[1:1], false, x[1:1], ∇_dry, t0, p0, p1)[1]
+            t_two = lift_parcel(vaps, false, x, ∇_dry, t0, p0, p1)[1]
+            x[2]*p1 < species.get_Psat(vaps[2], t_one) || continue
+            @test (ratio(t_one, p1) > 1.0) == (t_two > t_one)
+        end
+        @test ratio(lift_parcel(vaps[1:1], false, x[1:1], ∇_dry, t0, p0, 0.8p0)[1], 0.8p0) > 1.001
+
+        # the parcel of `convection!` starts with the composition of its cell
+        cond = ["H2O", "NH3"]; mix = Dict("H2O"=>0.5, "NH3"=>0.2, "H2"=>0.3); n_rich = 0
+        a = _heavy_column(mix, 400.0, 10.0, 0.2; nlev=30, p_top=0.1, condensates=cond, evap_efficiency=0.0)
+        @test chemistry.calc_composition!(a, false, false, true) == 0
+        trap = [mix[c] for c in cond]; vaps = [a.gas_dat[c] for c in cond]
+        for i in 30:-1:2
+            _, x = AGNI.energy.convect._parcel!(trap, a, vaps, ["H2"], i, 0.25)
+            x_sat = species.get_Psat(vaps[2], a.tmp[i])/a.p[i]
+            @test isapprox(min(x[2], x_sat), min(a.gas_vmr["NH3"][i], x_sat); rtol=0.02)
+            n_rich += a.gas_vmr["NH3"][i] > 0.25
+        end
+        @test n_rich > 3
     end
 
     # The latent heat of a gas without data is that of an ideal vapour. For S2 it is constant
@@ -516,6 +615,34 @@ end
         end
     end
 
+    # Near a pure vapour, gas that is warmer than saturation would boil. The slope stays that of
+    #    Equation 16 there.
+    @testset "expansion_near_pure_vapour" begin
+        for (vap, dry, t) in (("H2O", "H2", 300.0), ("H2O", "H2", 500.0), ("NH3", "CH4", 150.0))
+            gases = _moist_column(Dict(vap=>0.5, dry=>0.5), 300.0, 1.0; nlev=16, condensates=[vap]).gas_dat
+            v = gases[vap]; m = gases[dry].mmw; γ = AGNI.moist.phase_change(v, t)[3]
+            for x in (0.5, 0.9, 0.96, 0.99, 0.999)
+                δ = AGNI.moist.expansion([v], [true], [x], _rho_ideal([v], m), t, species.get_Psat(v, t)/x)
+                # (the slope is taken over 1 K below the boiling point)
+                @test isapprox(1 - δ, x*γ*(v.mmw - m)/(x*v.mmw + (1 - x)*m); rtol=0.01 + 0.6*γ/t)
+            end
+        end
+    end
+
+    # The thermal expansion follows AGNI's own density, also where the gas is not ideal
+    @testset "expansion_of_a_real_gas" begin
+        a, b = [_moist_column(Dict("H2O"=>0.3, "H2"=>0.7), 600.0, 400.0; nlev=16, p_top=300.0, real_gas=r) for r in (true, false)]
+        gases = [a.gas_dat[g] for g in ("H2O", "H2")]; t = 600.0; p = species.get_Psat(gases[1], t)/0.3
+        function rho(t)
+            x = [species.get_Psat(gases[1], t)/p, 1 - species.get_Psat(gases[1], t)/p]
+            return AGNI.density.calc_rho_mix(gases, x, t, p, sum(x .* [g.mmw for g in gases]))
+        end
+        δ_ref = -log(rho(t + 1)/rho(t - 1))/log((t + 1)/(t - 1))
+        δ(c) = AGNI.moist.expansion([c.gas_dat["H2O"]], [true], [0.3], AGNI.energy.convect._density(c, ["H2"], 16), t, p)
+        @test isapprox(δ(a), δ_ref; rtol=1e-3)
+        @test abs(δ(b) - δ_ref) > 0.05*abs(δ_ref)
+    end
+
     # The effects of 2 heavy vapours add up: each alone lets convection go on, but not both
     @testset "heavy_vapours_add_up" begin
         cond = ["CO2", "H2S"]
@@ -545,11 +672,13 @@ end
         for t in 240.0:2.0:278.0, p_rel in 1.05:0.1:2.95
             p = p_rel * sum(species.get_Psat(v, t) for v in vaps)
             x = [species.get_Psat(v, t)/p for v in vaps] .* [1.0, 1.0 - 1e-12]    # round-off in NH3
-            δ = lift_parcel(vaps, false, x, ∇_dry, t, p, p*(1 - 1e-4); rho=rho)[3]
+            _, _, δ, δ_min, stop = lift_parcel(vaps, false, x, ∇_dry, t, p, p*(1 - 1e-4); rho=rho)
             grad(v) = AGNI.moist.saturated_gradient(v, false, ∇_dry, t, p)[1]
             only_so2 = grad(vaps) == grad(vaps[1:1])
             δ_so2, δ_both = [AGNI.moist.expansion(vaps, [true, nh3], x, rho, t, p) for nh3 in (false, true)]
-            @test isapprox(δ, only_so2 ? δ_so2 : δ_both; rtol=0.02, atol=5e-3)
+            δ_ref = only_so2 ? δ_so2 : δ_both
+            @test isapprox(δ_min, δ_ref; rtol=0.02, atol=5e-3) && (stop ≈ (δ_ref < 0.0))
+            @test (δ_ref < 0.0) || isapprox(δ, δ_ref; rtol=0.02, atol=5e-3)
             n_dry += only_so2; n_sign += only_so2 && (δ_so2 < 0.0 < δ_both)
         end
         @test (n_dry > 10) && (n_sign > 0)
@@ -593,10 +722,50 @@ end
             part = 1.0 - stop
             excess = part > 0.0 ? part*(load*mix/(conv*(1.0 + (lift(load)[2] - 1.0)/part)*sqrt(δ)))^(2/3) : 0.0
             t_up = t1*exp(-excess*log(p0/p1))
+            δ_conv = _fine_path([h2o], [x0], rho, 0.28, t0, p0, p1, load; n=80000)[3][1]
+            @test (part < 0.02) || isapprox(δ, δ_conv; atol=0.01)
             for guess in (1e-3, 1e3, 1e9)
                 stop > 0.0 || continue
                 @test isapprox(AGNI.moist.stopped_flux(lift, t_up, log(p0/p1), conv, mix, guess), load*mix; rtol=1e-6)
             end
+        end
+    end
+
+    # The layer without convection can start inside of a cell: for S2 below the end of its curve, for
+    #    NH3 below its critical point. The path is that of small steps.
+    @testset "stopped_layer_starts_inside_a_cell" begin
+        # the response of S2 sets in below 1262 K; its curve has a kink there, worth 1 K
+        gases = _moist_column(Dict("S2"=>0.1, "H2"=>0.9), 300.0, 1.0; nlev=16, condensates=["S2"]).gas_dat
+        v = [gases["S2"]]; rho = _rho_ideal(v, gases["H2"].mmw)
+        for (t0, x0, lnp, load) in ((1264.0, 0.1, 0.3, 30.0), (1264.0, 0.05, 0.3, 30.0), (1262.0, 0.1, 0.2, 1e3))
+            p0 = species.get_Psat(v[1], t0)/x0
+            lift(l; s=lnp) = lift_parcel(v, false, [x0], 0.28, t0, p0, p0*exp(-s); rho=rho, load=l)
+            t_ref, len, δ_ref = _fine_path(v, [x0], rho, 0.28, t0, p0, p0*exp(-lnp), load; n=40000)
+            t1, _, δ, δ_min, stop = lift(load)
+            @test (0.02 < len[1]) && (0.02 < len[2])
+            @test isapprox(t1, t_ref; atol=1.5) && isapprox(stop, len[2]/lnp; atol=0.03)
+            @test isapprox(δ, δ_ref[1]; atol=0.03)
+            @test t1 < lift(0.0)[1] - 1.0
+            # the layer counts as soon as it reaches into the path
+            load < 100.0 || continue
+            for s in len[1] .* (0.8, 1.2)
+                @test (lift(0.0; s=s)[4] < 0.0) == (lift(load; s=s)[5] > 0.0) == (s > len[1])
+            end
+        end
+    end
+
+    # The flux through a stopped layer goes to zero with the excess of the gradient, also where
+    #    ice melts on the path
+    @testset "flux_goes_to_zero_with_the_excess" begin
+        gases = _moist_column(Dict("H2O"=>0.1, "H2"=>0.9), 300.0, 1.0; nlev=16).gas_dat
+        h2o = gases["H2O"]; rho = _rho_ideal([h2o], gases["H2"].mmw)
+        for t0 in (270.0, 274.0, 274.9, 276.0, 278.0, 480.0), x0 in (0.1, 0.3)
+            p0 = species.get_Psat(h2o, t0)/x0; s1 = 0.25
+            lift(l) = lift_parcel([h2o], false, [x0], 0.28, t0, p0, p0*exp(-s1); rho=rho, load=l)
+            t1 = lift(0.0)[1]
+            @test isapprox(lift(1e-12)[1], t1; rtol=1e-10)
+            flux = [AGNI.moist.stopped_flux(lift, t1*(1 - e), s1, 1e6, 0.3, 1.0) for e in (1e-6, 1e-7)]
+            @test isapprox(flux[1]/flux[2], 10.0; rtol=0.01) && (flux[2] > 0.0)
         end
     end
 
@@ -624,6 +793,39 @@ end
             end
         end
         @test (n_stop > 3) && (n_slow > 3)
+    end
+
+    # In the order of the solver: rain first, then the fluxes. A change of the temperatures by the
+    #    step of the finite differences changes the flux smoothly.
+    @testset "column_after_rain_with_heavy_vapour" begin
+        function flux(scale; K=0.03)
+            a = _heavy_column(Dict("H2O"=>0.2, "NH3"=>0.05, "H2"=>0.75), 480.0, 50.0, 0.27; nlev=30, p_top=0.5,
+                                mlt_kstop=K, condensates=["H2O", "NH3"])
+            a.tmp .*= scale
+            atmosphere.set_tmpl_from_tmp!(a)
+            chemistry.calc_composition!(a, false, false, true) == 0 || error("Composition failed")
+            energy.convection!(a) || error("Convection failed")
+            return a.flux_cdry[2:end-1], a.mask_c[2:end-1]
+        end
+        (f, conv), (f_free, conv_free) = flux(1.0), flux(1.0; K=Inf)
+        @test sum(conv_free .& .!conv) > 3
+        @test all(0.0 .< f[conv_free] .<= f_free[conv_free]) && (sum(f_free) > 1.5*sum(f))
+        slopes = [(flux(1 + e)[1] .- flux(1 - e)[1]) ./ (2e*maximum(f)) for e in (1e-6, 1e-7)]
+        @test maximum(abs, slopes[1] .- slopes[2]) < 0.02*maximum(abs, slopes[1])
+    end
+
+    # Outside of the convecting gas, Kzz continues from there. A layer without convection keeps
+    #    its own mixing and does not change that.
+    @testset "stopped_layer_keeps_its_mixing" begin
+        for K in (0.03, 0.0)
+            a = _heavy_column(Dict("H2O"=>0.3, "H2"=>0.7), 480.0, 50.0, 0.27; nlev=40, p_top=0.5, Kzz_type=2, mlt_kstop=K)
+            free = _heavy_column(Dict("H2O"=>0.3, "H2"=>0.7), 480.0, 50.0, 0.27; nlev=40, p_top=0.5, Kzz_type=2)
+            stopped = free.mask_c .& .!a.mask_c; top = findfirst(a.mask_c)
+            @test energy.fill_Kzz!(a)
+            @test (sum(stopped) > 3) && all(isapprox.(a.Kzz[stopped], K; atol=1e-12))
+            above = [i for i in 1:top-1 if !stopped[i]]
+            @test all(isapprox.(a.Kzz[above], a.Kzz[top] .* (a.pl[above] ./ a.pl[top]) .^ a.Kzz_power; rtol=1e-9))
+        end
     end
 
     # The option changes nothing, to the last bit, where the vapour is light, in dry gas, and
@@ -702,6 +904,10 @@ end
             @test (maximum(a.flux_cdry) > 0.0) == (∇ > 0.12)
         end
         @test column(0.108).num_heavy == 0
+        #    (sulfur that condenses in the same gas is too little to count)
+        a = _heavy_column(Dict("H2O"=>0.3, "H2"=>0.699, "S2"=>0.001), 400.0, 60.0, 0.04; nlev=20, p_top=30.0,
+                            mlt_kstop=0.03, condensates=["H2O", "S2"])
+        @test a.num_heavy == 0
     end
 
     # In a prescribed profile, the heat of condensation is part of the convective flux only
@@ -719,7 +925,11 @@ end
         mix = MIXTURES["steam in N2"][1]
         @test_throws ErrorException _moist_column(mix, 315.0, 1.0; nlev=16, mlt_criterion='l')
         @test_throws ErrorException _moist_column(mix, 315.0, 1.0; nlev=16, demixing=true)
-        for (K, moist) in ((-1.0, true), (NaN, true), (-Inf, true), (0.03, false), (0.0, false))
+        for cond in (["H2O", "H2O"], ["H2O", "CO"], ["water"])      # twice, or not in the mixture
+            @test_throws ErrorException _moist_column(mix, 315.0, 1.0; nlev=16, condensates=cond)
+        end
+        for (K, moist) in ((-1.0, true), (NaN, true), (-Inf, true), (true, true), (1e-9, true), (1e9, true),
+                            (0.03, false), (0.0, false))
             @test_throws ErrorException _moist_column(mix, 315.0, 1.0; nlev=16, mlt_kstop=K, mlt_moist=moist)
         end
         @test !atmosphere.CFG_mlt_moist && atmosphere.CFG_mlt_kstop == Inf  # both are off by default
@@ -755,8 +965,8 @@ end
         end
 
         # mixing in m2/s where heavy vapour stops convection: numbers from zero on
-        for (K, ok) in ((0, true), (0.03, true), (1e300, true), (5e-324, true), (-0.03, false), (NaN, false),
-                        (Inf, false), (-Inf, false), (true, false), ("0.03", false), ([0.03], false))
+        for (K, ok) in ((0, true), (0.03, true), (1e8, true), (1e-8, true), (Inf, true), (-0.03, false), (NaN, false),
+                        (1e300, false), (5e-324, false), (-Inf, false), (true, false), ("0.03", false), ([0.03], false))
             cfg["physics"]["convection_kstop"] = K
             logs, solved = Test.collect_test_logs() do
                 AGNI.run_from_config(cfg)
@@ -782,13 +992,20 @@ end
         for (mix, t_surf, p_surf) in ((Dict("H2O"=>1.0), 500.0, 20.0),
                                       (Dict("H2O"=>0.8, "He"=>0.2), 600.0, 50.0))
             new, used = [_moist_column(mix, t_surf, p_surf) for _ in 1:2]
-            used.tmp .= t_surf .* (used.p ./ used.p[end]) .^ 0.35
-            used.evap_efficiency = 0.0      # the lowest cell keeps its H2O
-            @test chemistry.calc_composition!(used, false, false, true) == 0
-            @test setpt.request!(new, ["moist"]) && setpt.request!(used, ["moist"])
-            @test minimum(used.gas_vmr["H2O"]) < 0.1 * used.gas_vmr["H2O"][end]
-            @test maximum(abs, used.tmp .- new.tmp) < 0.01
+            for t_cold in (t_surf, 380.0)   # rain evaporates in the lowest cell, or falls from it
+                used.tmp .= t_cold .* (used.p ./ used.p[end]) .^ 0.35
+                @test chemistry.calc_composition!(used, false, false, true) == 0
+                @test setpt.request!(new, ["moist"]) && setpt.request!(used, ["moist"])
+                @test maximum(abs, used.tmp .- new.tmp) < 0.01
+            end
         end
+        # one cell without any dry gas does not spoil the path above it
+        a, b = [_moist_column(Dict("H2O"=>0.5, "He"=>0.5), 500.0, 30.0; nlev=16) for _ in 1:2]
+        for x in (b.gas_vmr, b.gas_cvmr)
+            x["H2O"][10] = 1.0; x["He"][10] = 0.0
+        end
+        @test setpt.request!(a, ["moist"]) && setpt.request!(b, ["moist"])
+        @test all(isfinite, b.tmp) && (maximum(abs, a.tmp .- b.tmp) < 5.0)
         # the path stays finite in thick cells at very low pressure, where it gets very cold
         mix = Dict("H2O"=>0.11, "H2"=>0.06, "CO2"=>0.11, "N2"=>0.15, "He"=>0.35, "CO"=>0.22)
         for nlev in (30, 50)
