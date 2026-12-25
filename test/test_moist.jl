@@ -534,6 +534,27 @@ end
         @test (δ([1], 156.0, 8e5) > 0.1) && (δ([2], 156.0, 8e5) > 0.1) && (δ([1, 2], 156.0, 8e5) < -0.1)
     end
 
+    # NH3 has the flatter saturation curve. Next to enough SO2 it would evaporate in a rising
+    #    parcel, so that it is not one of the vapours which set the density of the parcel.
+    @testset "vapour_that_would_evaporate_does_not_count" begin
+        cond = ["SO2", "NH3"]
+        gases = _moist_column(Dict("SO2"=>0.2, "NH3"=>0.4, "N2"=>0.4), 235.0, 1.0; nlev=16,
+                                condensates=cond).gas_dat
+        vaps = [gases[c] for c in cond]; rho = _rho_ideal(vaps, gases["N2"].mmw); ∇_dry = 0.24
+        n_dry = 0; n_sign = 0
+        for t in 180.0:4.0:240.0, p_rel in 1.2:0.2:3.0
+            p = p_rel * sum(species.get_Psat(v, t) for v in vaps)
+            x = [species.get_Psat(v, t)/p for v in vaps]
+            δ = lift_parcel(vaps, false, x, ∇_dry, t, p, p*(1 - 1e-4); rho=rho)[3]
+            grad(v) = AGNI.moist.saturated_gradient(v, false, ∇_dry, t, p)[1]
+            only_so2 = grad(vaps) == grad(vaps[1:1])
+            δ_so2, δ_both = [AGNI.moist.expansion(vaps, [true, nh3], x, rho, t, p) for nh3 in (false, true)]
+            @test isapprox(δ, only_so2 ? δ_so2 : δ_both; rtol=0.02, atol=5e-3)
+            n_dry += only_so2; n_sign += only_so2 && (δ_so2 < 0.0 < δ_both)
+        end
+        @test (n_dry > 10) && (n_sign > 0)
+    end
+
     # The saturation curve of S2 is numerical from 1263 K on. It must not stop convection there.
     @testset "numerical_curve_of_s2_does_not_stop_convection" begin
         s2 = _moist_column(Dict("S2"=>0.1, "H2"=>0.9), 1000.0, 1.0; nlev=16, condensates=["S2"]).gas_dat["S2"]
