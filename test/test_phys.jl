@@ -802,12 +802,16 @@ const lookup_rho = AGNI.consts._lookup_rho
             # sanity check on the fixture itself: it must actually be outdated
             @test created_fixture < species.MIN_DATA_VERSION
 
-            local gas::species.Gas_t
-            with_logger(MinLevelLogger(current_logger(), Test.Logging.Error+1)) do
-                gas = species.load_gas(scratch_dir, formula, true, false; check_integrity=false)
+            logs, gas = Test.collect_test_logs() do
+                species.load_gas(scratch_dir, formula, true, false; check_integrity=false)
             end
             @test gas.fail == true
             @test gas.eos == species.EOS_IDEAL
+
+            # The warning names the file and the command that updates it
+            warning = only(l.message for l in logs if l.level == Test.Logging.Warn)
+            @test occursin(fpath, warning)
+            @test occursin("get_data.sh thermodynamics", warning)
 
             rm(fpath)
         end
