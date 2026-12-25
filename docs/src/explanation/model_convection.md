@@ -70,7 +70,13 @@ Q = \sum_i x_i \beta_i \gamma_i + \sum_{i,j} x_i x_j \beta_i (\gamma_j - \gamma_
 \beta_i = \frac{L_i}{R T}, \quad
 \gamma_i = \frac{d \ln p_{\text{sat},i}}{d \ln T}
 ```
-where $x_i = p_{\text{sat},i}/p$ and $x_d = 1 - \sum_i x_i$ are the mole fractions of the vapours and of the other gases, and $L_i$ is the molar latent heat. For one vapour the second sum in $Q$ is zero. A gas joins the sums at its own condensation level. The data files of S$_2$ and H$_2$S have no latent heat. AGNI then sets $\beta_i = \gamma_i$, which holds for an ideal vapour, and which overestimates $L_i$ near the critical point. In an ideal gas $1/\nabla_\text{ad} = C_p/R$, where $C_p$ is the molar heat capacity of the mixture. Equation 1 of the paper has $\beta_i$ in place of $\gamma_i$. The two agree for an ideal vapour, because of the Clausius-Clapeyron relation. The tabulated saturation curve of real steam is steeper than that at high pressures (at 600 K, $\gamma = 7.8$ and $\beta = 4.2$), so AGNI uses the slope of its table. The mean gradient of the parcel between the two cells replaces $\nabla_\text{ad}$ in the stability criterion and in the equations of mixing-length theory.
+where $x_i = p_{\text{sat},i}/p$ and $x_d = 1 - \sum_i x_i$ are the mole fractions of the vapours and of the other gases, and $L_i$ is the molar latent heat. For one vapour the second sum in $Q$ is zero. A gas joins the sums at its own condensation level. It leaves them where the rising gas could stay saturated only if rain evaporated, because this rain has already left the parcel. That is the case where
+```math
+\left(x_d + \sum_j x_j \beta_j\right) \gamma_i + \sum_j x_j \gamma_j - \sum_j x_j \beta_j \gamma_j < \frac{1}{\nabla_\text{ad}}
+```
+for example for NH$_3$ and SO$_2$ near their critical points, where the saturation curves in the data files are flat, or for a gas next to a second one that releases more heat. The gas then keeps its amount until it is saturated again.
+
+The data files of S$_2$ and H$_2$S have no latent heat. AGNI then sets $\beta_i = \gamma_i$, which holds for an ideal vapour, and which overestimates $L_i$ near the critical point. In an ideal gas $1/\nabla_\text{ad} = C_p/R$, where $C_p$ is the molar heat capacity of the mixture. Equation 1 of the paper has $\beta_i$ in place of $\gamma_i$. The two agree for an ideal vapour, because of the Clausius-Clapeyron relation. The tabulated saturation curve of real steam is steeper than that at high pressures (at 600 K, $\gamma = 7.8$ and $\beta = 4.2$), so AGNI uses the slope of its table. The mean gradient of the parcel between the two cells replaces $\nabla_\text{ad}$ in the stability criterion and in the equations of mixing-length theory.
 
 A rising parcel also carries more vapour than its surroundings. This multiplies the convective heat flux by
 ```math
@@ -114,7 +120,7 @@ The published values of $K$ differ by a factor of 100. Three-dimensional simulat
 AGNI treats three cases in a special way:
 - The saturation curve of S$_2$ is numerical from 1263 K to its critical point at 1313 K. Its effect on $\delta$ fades out between 1252 K and 1262 K, so that sulfur vapour does not stop convection above that.
 - Saturated gas with $\delta < 0$ that is *less* steep than $\nabla_\text{moist}$ is treated as stable. The solver prints a warning with the number of such edges.
-- Layers without convection do not count as convective regions in the output, but `flux_cdry` includes the heat that is mixed through them. The array `mask_stop` marks their edges, and $K_{zz}$ equals $K$ there.
+- Layers without convection do not count as convective regions in the output, but `flux_cdry` includes the heat that is mixed through them. The array `mask_stop` marks their edges, and $K_{zz}$ equals $K$ there, or `Kzz_floor` if that is larger.
 
 The rule has these limits:
 - The gas in a layer without convection is saturated. In the three-dimensional simulations of K2-18 b, the lower half of the layer is not. With the heat flux of that study, the gas below the layer is therefore too cold in AGNI: 461 K at 1 bar with the $K(p)$ of the study (published: 475 K), and 456 K with a constant 0.3 m$^2$ s$^{-1}$ (published: 495 K). Without the rule, it is 316 K.

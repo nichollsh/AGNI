@@ -214,10 +214,9 @@ function _fine_path(vaps::Vector, x0::Vector, rho, ∇_dry::Float64, t0::Float64
     return exp(y), len, δ_sum ./ max.(len, 1e-99)
 end
 
-# Parcel in small steps: the moles of each vapour and the energy, for a constant heat capacity of
-#    R/∇_dry per mole of gas. The rain has left, so that no vapour can gain moles. Where warm gas is
-#    denser, the flux is `load`*K*g. Returns T, the moles of the vapours, the length in ln(p) with
-#    dense warm gas, the smallest expansion, and which vapours lose moles in the first step.
+# Parcel in small steps, from its moles and its energy (heat capacity R/∇_dry per mole). No vapour can
+#    gain moles. Where warm gas is denser, the flux is `load`*K*g. Returns T, moles, length in ln(p)
+#    with dense warm gas, smallest expansion, and which vapours lose moles in the first step.
 function _budget_moles(vaps::Vector, x0::Vector, mmw::Float64, ∇_dry::Float64, t0::Float64, p0::Float64,
                         p1::Float64; load::Float64=0.0, n::Int=2000, dry::Float64=max(1 - sum(x0), 1e-7))
     psat(t) = [species.get_Psat(v, t) for v in vaps]; m = [v.mmw for v in vaps]
