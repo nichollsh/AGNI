@@ -1,10 +1,19 @@
 using Test
 using AGNI
+import Interpolations: Interpolations, AbstractInterpolation, Flat, Gridded, Linear, extrapolate
 
 ROOT_DIR = abspath(joinpath(dirname(abspath(@__FILE__)),"../"))
 RES_DIR         = joinpath(ROOT_DIR,"res/")
 OUT_DIR         = joinpath(ROOT_DIR,"out/")
 TEST_DIR        = joinpath(ROOT_DIR,"test/")
+
+# Interpolator which counts its evaluations
+struct CountedInterp{I} <: AbstractInterpolation{Float64,1,Gridded{Linear}}
+    itp::I
+    n::Base.RefValue{Int}
+end
+(c::CountedInterp)(t::Number) = (c.n[] += 1; c.itp(t))
+Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
 
 @testset "chemistry" begin
 
@@ -312,6 +321,88 @@ TEST_DIR        = joinpath(ROOT_DIR,"test/")
 
 
     # -------------
+    # Test that _sat_aloft! recalculates layer properties only when a gas amount changes
+    # -------------
+    @testset "sat_aloft_layer_props" begin
+        mf_dict = Dict("H2O"=>0.2, "CO2"=>0.3, "CH4"=>0.1, "N2"=>0.4, "NH3"=>1e-5)
+
+        # Reference: recalculates layer properties after every gas, without evaporation
+        function rainout_every_gas!(atmos)
+            maxvmr = Dict(c => atmos.gas_vmr[c][end] for c in atmos.condensates)
+            for i in atmos.nlev_c:-1:1
+                for c in atmos.condensates
+                    gas = atmos.gas_dat[c]
+                    x = atmos.gas_vmr[c][i]
+                    if atmos.demixing && atmos.tmp[i] < species.get_Tdemix(gas, atmos.p[i], x)
+                        x = 0.0
+                    end
+                    x = min(x, maxvmr[c])
+                    x_sat = species.get_Psat(gas, atmos.tmp[i]) / atmos.p[i]
+                    if x > x_sat
+                        atmos.cond_yield[c][i] = gas.mmw * atmos.p[i] * (x - x_sat) /
+                                                    (atmos.g[i] * atmos.layer_μ[i])
+                        x = maxvmr[c] = x_sat
+                    end
+                    atmos.gas_sat[c][i] = x != atmos.gas_vmr[c][i]
+                    atmos.gas_vmr[c][i] = x
+                    atmosphere.calc_layer_props!(atmos)
+                end
+                chemistry.normalise_vmrs!(atmos, i)
+            end
+            foreach(i -> chemistry.normalise_vmrs!(atmos, i), 1:atmos.nlev_c)
+        end
+
+        # T = tmp_bot * (p/p_boa)^slope, at least 100 K. CH4 stays dry in the lower layers.
+        for (name, tmp_bot, slope, condensates, demixing, evap) in [
+                    ("rain",             300.0, 0.20, ["CH4","H2O","CO2","NH3"], false, 0.0),
+                    ("cold trap",        200.0, 0.04, ["CH4","CO2","H2O"], false, 0.0),
+                    ("first gas rains",  200.0, 0.04, ["H2O","CO2"],       false, 0.0),
+                    ("demixing",         300.0, 0.20, ["CH4","H2O","CO2"], true,  0.0),
+                    ("evaporation",      420.0, 0.20, ["CH4","H2O","CO2"], false, 0.5),
+                    ("dry",             2000.0, 0.00, ["CH4","H2O","CO2"], false, 0.0),
+                ]
+            @testset "$name" begin
+                atmos = atmosphere.Atmos_t()
+                atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, spfile_name,
+                                toa_heating, 1.0, 0.0, theta, tmp_bot, gravity, radius,
+                                nlev, p_surf, p_top, mf_dict, "",
+                                condensates=condensates, demixing=demixing,
+                                evap_efficiency=evap, check_integrity=false)
+                atmosphere.allocate!(atmos,"")
+                @. atmos.tmp = max(tmp_bot * (atmos.p/atmos.p_boa)^slope, 100.0)
+
+                # Only calc_layer_props! uses the heat capacity of N2
+                n = Ref(0)
+                n2 = atmos.gas_dat["N2"]
+                n2.cap_I = extrapolate(CountedInterp(parent(n2.cap_I), n), Flat())
+                atmosphere.calc_layer_props!(atmos)
+                n_props = n[]
+
+                ref = deepcopy(atmos)
+                rainout_every_gas!(ref)
+                n[] = 0
+                chemistry._sat_aloft!(atmos)
+
+                # One calculation per layer, per change of a later gas, and at the end.
+                #   Evaporation adds one per raining gas.
+                n_calc = nlev + 1 + sum(sum(ref.gas_sat[c]) for c in condensates[2:end])
+                n_calc += (evap > 0.0) * count(c -> any(ref.cond_yield[c] .> 0.0), condensates)
+                @test n[] == n_calc * n_props
+
+                # Same bits as the reference in every layer. Negative yields are evaporation.
+                for c in condensates
+                    @test isequal(max.(atmos.cond_yield[c], 0.0), ref.cond_yield[c])
+                    @test atmos.gas_sat[c] == ref.gas_sat[c] .| (atmos.cond_yield[c] .< 0.0)
+                    evap > 0.0 || @test isequal(atmos.gas_vmr[c], ref.gas_vmr[c])
+                end
+
+                atmosphere.deallocate!(atmos)
+            end
+        end
+    end
+
+
+    # -------------
     # Test reset_to_chem! function
     # -------------
     @testset "reset_to_chem" begin
@@ -511,6 +602,53 @@ TEST_DIR        = joinpath(ROOT_DIR,"test/")
         end
 
         atmosphere.deallocate!(atmos)
+    end
+
+
+    # -------------
+    # Test where rain stops to evaporate: S2 at 1263 K, other gases at their critical point
+    # -------------
+    @testset "sat_aloft_rain_ends_in_hot_layers" begin
+        for (gas, tmp_cloud, tmp_deep, evaporates) in [
+                    ("S2",  800.0, 1262.0, true),
+                    ("S2",  800.0, 1264.0, false),  # condensation of S2 fades out here
+                    ("S2",  800.0, 1320.0, false),  # above the critical point of sulfur
+                    ("H2O", 350.0,  640.0, true),   # 7 K below the critical point of water
+                    ("H2O", 350.0,  650.0, false),
+                ]
+            @testset "$gas $tmp_deep K" begin
+                atmos = atmosphere.Atmos_t()
+                atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, spfile_name,
+                                toa_heating, 1.0, 0.0, theta, tmp_deep, gravity, radius,
+                                nlev, p_surf, p_top, Dict(gas=>0.5, "N2"=>0.5), "",
+                                condensates=[gas], evap_efficiency=0.01,
+                                check_integrity=false)
+                atmosphere.allocate!(atmos,"")
+
+                # Rain cloud above 2 bar and hot, dry layers below it
+                deep = atmos.p .> 2e5
+                @. atmos.tmp = ifelse(deep, tmp_deep, tmp_cloud)
+                atmosphere.calc_layer_props!(atmos)
+                chemistry._sat_aloft!(atmos)
+
+                rain = sum(atmos.cond_yield[gas][.!deep])
+                @test rain > 100.0      # kg/m2
+                if evaporates
+                    # Dry layers take up gas, and the rain that is left reaches the surface
+                    @test minimum(atmos.cond_yield[gas][deep]) < 0.0
+                    @test maximum(atmos.gas_vmr[gas][deep]) > 0.501
+                    @test isapprox(sum(atmos.cond_yield[gas]), atmos.cond_accum[gas];
+                                                                atol=1e-9*rain)
+                else
+                    # The rain is lost, and the deep layers keep their composition
+                    @test all(iszero, atmos.cond_yield[gas][deep])
+                    @test all(isapprox.(atmos.gas_vmr[gas][deep], 0.5; rtol=1e-9))
+                    @test iszero(atmos.cond_accum[gas])
+                end
+
+                atmosphere.deallocate!(atmos)
+            end
+        end
     end
 
 

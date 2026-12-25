@@ -94,6 +94,100 @@ const lookup_rho = AGNI.consts._lookup_rho
         @test species.get_Psat(H2O, 700.0) >= AGNI.consts.BIGFLOAT  # supercritical
     end
 
+    # S2 over liquid sulfur, from the end of the S2 data (717.15 K) to the critical point of
+    # sulfur (1313 K). Pressures are in bar.
+    @testset "S2_saturation_curve_continues_to_the_critical_point" begin
+        S2 = species.load_gas("$RES_DIR/thermodynamics/", "S2", false, false)
+        psat(T) = species.get_Psat(S2, T) / 1e5
+        liquid(T) = species._psat_S2_liquid(T) / 1e5
+        eq5(T) = exp(16.1 - 14000/T)     # Zahnle et al. (2016) over liquid sulfur
+
+        # The curve for the solver is the formula. It ends at the critical point of sulfur.
+        for T in (717.6, 800.0, 1000.0, 1262.0)
+            @test isapprox(psat(T), liquid(T); rtol=1e-4)
+        end
+        @test isapprox(S2.T_crit, 1313.0; atol=0.1)
+        @test species.get_Psat(S2, 1314.0) >= AGNI.consts.BIGFLOAT
+        @test all(diff(S2.sat_T) .> 0)
+
+        # NIST-JANAF table S-012: log10 Kf of S2(g), ideal gas at 1 bar. At 700 K the data
+        #    hold Eq. 5, which is 2.3 % below JANAF.
+        @test isapprox(psat(700.0), 10^-1.684; rtol=0.03)
+        @test isapprox(liquid(800.0), 10^-0.655; rtol=5e-3)
+        @test isapprox(liquid(882.117), 1.0; rtol=5e-3)
+        @test eq5(882.117) > 1.2     # Eq. 5 alone is 26 % too high
+
+        # NASA Glenn coefficients (McBride et al. 2002) of S2(g) and S(l), evaluated by hand
+        for (T, p) in ((717.15, 0.03258), (800.0, 0.2202), (1000.0, 5.388),
+                       (1200.0, 40.78), (1313.0, 93.98))
+            @test isapprox(liquid(T), p; rtol=0.02)
+        end
+        @test eq5(1200.0) > 1.9 * 40.78
+
+        # Below the measured pressure of all sulfur gases together: West & Menzies (1929) at
+        #    the boiling point, then Rau et al. (1973). Eq. 5 is above it at 1313 K.
+        for (T, p) in ((717.76, 1.013), (773.0, 2.08), (1023.0, 25.7),
+                       (1273.0, 146.4), (1313.0, 182.1))
+            @test 0.0 < liquid(T) < p
+        end
+        @test eq5(1313.0) > 182.1
+
+        # The data below 717.15 K stay: solid sulfur at 300 K, liquid at 600 K
+        @test isapprox(psat(300.0), exp(27.0 - 18500/300); rtol=1e-3)
+        @test isapprox(psat(600.0), eq5(600.0); rtol=1e-3)
+
+        # No step in pressure or slope where two parts of the curve meet, nor between these
+        #    joints. The slope across a temperature finds a step of 0.1 % in pressure.
+        slope(T, h) = (log(psat(T+h)) - log(psat(T-h))) / (1/(T+h) - 1/(T-h))
+        for T in [717.15; 718.0:2.0:802.0]
+            @test isapprox(slope(T, 1.0), slope(T-3, 2.0); rtol=0.02)
+            @test isapprox(slope(T+3, 2.0), slope(T-3, 2.0); rtol=0.02)
+        end
+
+        # Data that end a little later than 717.15 K also continue without a step back
+        S2.sat_T = [600.0, 700.0, 718.0]; S2.sat_P = [1.0, 2.0, 3.0]
+        species.extend_sat_S2!(S2)
+        @test S2.sat_T[4] > 718.0
+        @test all(diff(S2.sat_T) .> 0)
+    end
+
+    # The condensation of S2 fades out over the last 50 K below the critical point, because an
+    # abrupt end leaves a layer that cools through 1313 K without a steady state
+    @testset "S2_condensation_fades_out_below_the_critical_point" begin
+        S2 = species.load_gas("$RES_DIR/thermodynamics/", "S2", false, false)
+        psat(T) = species.get_Psat(S2, T) / 1e5
+        liquid(T) = species._psat_S2_liquid(T) / 1e5
+
+        # The curve stays the one over liquid sulfur up to 1263 K (67 bar)
+        @test isapprox(psat(1262.9), liquid(1262.9); rtol=1e-3)
+        @test isapprox(psat(1263.0), 67.0; rtol=5e-3)
+
+        # From there, ln(p) is linear in temperature up to 10000 bar at the critical point
+        @test isapprox(psat(1288.0), sqrt(67.0 * 1e4); rtol=5e-3)
+        @test isapprox(psat(1313.0), 1e4; rtol=1e-6)
+        @test psat(1288.0) > 9 * liquid(1288.0)     # the curve alone gives 80 bar
+
+        # Without a step: at most 11 % in pressure between two points of the curve
+        @test all(diff(S2.sat_P[S2.sat_T .> 1200.0]) .< log10(1.11))
+        @test all(diff(S2.sat_P[S2.sat_T .> 500.0]) .> 0)
+
+        # A curve that ends below 1263 K does not change
+        S2.sat_T = [600.0, 700.0, 717.15]; S2.sat_P = [1.0, 2.0, 3.0]
+        species.fade_sat_S2!(S2)
+        @test isapprox(S2.sat_P, [1.0, 2.0, 3.0]; rtol=1e-12)
+    end
+
+    # The data files of all gases must be as new as the record that `get_data.sh` downloads,
+    # because older files have other saturation curves
+    @testset "data_files_older_than_the_downloaded_record_are_refused" begin
+        thermo = "$RES_DIR/thermodynamics/"
+        for formula in ("H2O", "S2", "CO2")
+            created = NCDataset(ds -> Int(ds["created"][1]), joinpath(thermo, "$formula.nc"))
+            @test created == species.MIN_DATA_VERSION
+            @test !species.load_gas(thermo, formula, false, false).fail
+        end
+    end
+
     @testset "cp" begin
         t_test  = [10.0,  500.0, 1000.0, 2000.0, 3000.0]     # Tested values of temperature
         v_expt  = [4.975, 35.22, 41.27 , 51.20 , 55.74 ]     # Expected values of cp [J mol-1 K-1]
@@ -699,7 +793,7 @@ const lookup_rho = AGNI.consts._lookup_rho
         @testset "outdated_creation_date" begin
             formula = "H2O"
             fpath = joinpath(scratch_dir, "$formula.nc")
-            created_fixture::Int64 = 20200101  # predates MIN_DATA_VERSION
+            created_fixture::Int64 = species.MIN_DATA_VERSION - 1  # one too old
             NCDataset(fpath, "c") do ds
                 defVar(ds, "created", created_fixture, ())
                 defVar(ds, "mmw", 0.018, ())

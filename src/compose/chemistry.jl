@@ -239,6 +239,7 @@ module chemistry
         # Work arrays
         maxvmr::Dict{String, Float64} = Dict{String, Float64}() # max running VMR for each condensable
         x_sat::Float64 = 0.0
+        x_old::Float64 = 0.0    # VMR before demixing, cold trapping, and condensation
         supcrit::Bool =  false
 
         # Reset mixing ratios to post-chemistry values, since we will write to gas_vmr
@@ -259,6 +260,7 @@ module chemistry
 
             # For each condensate
             for c in atmos.condensates
+                x_old = atmos.gas_vmr[c][i]
 
                 # Handle de-mixing
                 if atmos.demixing && (atmos.tmp[i] < species.get_Tdemix(atmos.gas_dat[c], atmos.p[i], atmos.gas_vmr[c][i]))
@@ -303,7 +305,10 @@ module chemistry
                 end # end saturation check
 
                 # recalculate layer properties after raining-out this species
-                atmosphere.calc_layer_props!(atmos)
+                #   always for the first one, since the layer below was re-normalised
+                if (atmos.gas_vmr[c][i] != x_old) || (c == atmos.condensates[1])
+                    atmosphere.calc_layer_props!(atmos)
+                end
 
             end # end condensate
 
@@ -333,6 +338,13 @@ module chemistry
                 continue
             end
 
+            # hottest layer in which rain can evaporate
+            #     S2 rain ends where its condensation starts to fade out
+            tmp_rain = atmos.gas_dat[c].T_crit
+            if c == "S2"
+                tmp_rain = min(tmp_rain, species.TMP_FADE_S2)
+            end
+
             # loop from top down (rain always goes downwards)
             for j in 1:atmos.nlev_c
 
@@ -352,7 +364,7 @@ module chemistry
                 end
 
                 # exit loop if supercritical, because then condensate mixes miscibly
-                if atmos.tmp[j] >= atmos.gas_dat[c].T_crit
+                if atmos.tmp[j] >= tmp_rain
                     atmos.cond_accum[c] = 0.0
                     break
                 end
