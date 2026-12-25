@@ -128,6 +128,11 @@ const lookup_rho = AGNI.consts._lookup_rho
         CO2 = species.load_gas("$RES_DIR/thermodynamics/", "CO2", false, false)
         @test 1e-5 < species.get_Psat(CO2, 120.0) / 1e5 < 5e-5
 
+        # H2S ice below 126.2 K has a constant heat of sublimation of 2707 K x R (Fray & Schmitt 2009)
+        H2S = species.load_gas("$RES_DIR/thermodynamics/", "H2S", false, false)
+        @test isapprox(species.get_Psat(H2S, 120.0) / species.get_Psat(H2S, 100.0),
+                        exp(2707 * (1/100 - 1/120)); rtol=0.01)
+
         # 1 mmHg over ice (Stull 1947); this old value for SO2 has an error of about 15 %
         SO2 = species.load_gas("$RES_DIR/thermodynamics/", "SO2", false, false)
         @test isapprox(species.get_Psat(SO2, 177.65), 133.3; rtol=0.2)

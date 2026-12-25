@@ -667,6 +667,7 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
         for (mix, condensates, efficiency) in [
                     (Dict("H2O"=>0.7, "N2"=>0.3),               ["H2O"],        0.05),
                     (Dict("H2O"=>0.7, "N2"=>0.3),               ["H2O"],        1.0),
+                    (Dict("H2O"=>0.9, "N2"=>0.1),               ["H2O"],        1.0),
                     (Dict("H2O"=>0.6, "NH3"=>0.3, "N2"=>0.1),   ["H2O", "NH3"], 1.0),
                     (Dict("H2O"=>0.6, "NH3"=>0.3, "N2"=>0.1),   ["NH3", "H2O"], 1.0),
                 ]
