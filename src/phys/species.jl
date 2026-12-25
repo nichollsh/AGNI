@@ -30,6 +30,39 @@ module species
     # Temperature above which the condensation of S2 fades out [K], see `fade_sat_S2!`
     const TMP_FADE_S2::Float64 = 1263.0
 
+    # Saturation curves over liquid and over ice, see `_psat_two_phase`. Per gas: critical T [K],
+    #    critical p [bar], triple point T [K], liquid terms (n, k), ice pieces (T_min [K], A0, A1, ...)
+    const SAT_FITS = Dict(
+        "CO2" => (304.1282, 73.773, 216.592,
+            [(-5.867399338, 0.983), (-7.1096955, 1.322), (11.022781986, 1.488),
+             (4.826076405, 2.807), (-6.240803383, 3.571), (-6.700964257, 1.941)],
+            [[40.0, 14.76, -2571.0, -77810.0, 4325000.0, -120700000.0, 1350000000.0],
+             [194.7, 18.61, -4154.0, 104100.0]]),
+        "NH3" => (405.56, 113.65, 195.495,
+            [(-7.2257, 1.0), (1.4263, 1.5), (-0.59642, 2.0), (-2.798, 3.6),
+             (-3.7869, 15.5)],
+            [[15.0, 15.96, -3537.0, -33100.0, 1742000.0, -29950000.0]]),
+        "SO2" => (430.64, 78.866, 197.7,
+            [(-7.303, 1.0), (1.9794, 1.5), (-2.078, 2.2), (-3.5446, 4.7),
+             (0.51776, 6.0)],
+            [[15.0, 15.6, -3508.0, -94010.0, 4152000.0, -69460000.0]]),
+        "CH4" => (190.564, 45.992, 90.6941,
+            [(-0.365117512, 0.935), (-7.477611036, 1.03), (2.82187858, 1.204),
+             (-0.31382771, 3.176), (-14.1811662, 5.616), (13.108117274, 5.744)],
+            [[15.0, 10.51, -1110.0, -4341.0, 103500.0, -791000.0]]),
+        "O2" => (154.581, 50.43, 54.361,
+            [(-7.645535357, 1.019), (2.42142887, 1.177), (9.642620061, 2.44),
+             (-10.09482287, 2.493), (-1.685668959, 5.646), (1.277640761, 10.887)],
+            [[10.0, 15.41, -1148.0, 334.9, 60.21],
+             [23.8, 13.35, -1012.0, -2971.0, 29260.0],
+             [43.8, 10.18, -803.5, -7080.0, 75530.0]]),
+        "H2S" => (373.1, 90.0, 187.7,
+            [(-6.761826098, 1.003), (-0.00598821, 1.146), (-6.88263764, 1.668),
+             (-2.825455088, 4.886), (7.704835507, 1.558), (1.741789151, 9.098)],
+            [[0.0, 12.98, -2707.0],
+             [126.2, 8.933, -726.0, -350400.0, 27240000.0, -858200000.0]]),
+    )
+
     # Pressure limits for EOS evaluation (should be consistent with NetCDF data files)
     const EOS_LOGPMIN::Float64 = 0.0   # log10 Pa
     const EOS_LOGPMAX::Float64 = 11.0  # log10 Pa
@@ -368,6 +401,13 @@ module species
             end # /NetCDF
             end # /MinLevelLogger
 
+            # The data of these gases are up to 4 times wrong at their critical point
+            if haskey(SAT_FITS, formula) && !gas.no_sat
+                gas.T_crit, _, gas.T_trip = SAT_FITS[formula]
+                gas.sat_T = [collect(0.5:0.1:gas.T_crit-0.05); gas.T_crit]
+                gas.sat_P = log10.(max.(_psat_two_phase.(formula, gas.sat_T), 1e-20))
+            end
+
             # The S2 data end at 717.15 K, far below the critical point of sulfur
             if (formula == "S2") && !gas.no_sat
                 if last(gas.sat_T) < 720.0
@@ -400,6 +440,41 @@ module species
         return gas
     end # end load_gas
     export load_gas
+
+    """
+    **Saturation pressure over liquid and over ice, continuous at the triple point.**
+
+    Over liquid this is ln(p/p_crit) = T_crit/T * sum(n * (1-T/T_crit)^k), the ancillary equations of
+    CoolProp 8.1.0. They are within 0.05 % of the equations of state of Span & Wagner (1996, CO2),
+    Gao et al. (2023, NH3), Gao et al. (2016, SO2), Setzmann & Wagner (1991, CH4), Schmidt & Wagner
+    (1985, O2), and Lemmon & Span (2006, H2S). Over ice this is ln(p/bar) = A0 + A1/T + A2/T^2 + ...
+    from Fray & Schmitt (2009). Each piece over ice is shifted to meet the curve above it.
+
+    Arguments:
+    - `formula::String`         a gas in `SAT_FITS`
+    - `t::Float64`              temperature [K]
+
+    Returns:
+    - `p::Float64`              saturation pressure [Pa], zero when colder than the data
+    """
+    function _psat_two_phase(formula::String, t::Float64)::Float64
+        t_crit, p_crit, t_top, liquid, ice = SAT_FITS[formula]
+        p_liquid(x) = 1e5 * p_crit * exp(t_crit/x * sum(n * (1 - x/t_crit)^k for (n,k) in liquid))
+        if t >= t_top
+            return p_liquid(t)
+        end
+
+        p_top = p_liquid(t_top)
+        for (t_min, a...) in reverse(ice)
+            ln_ice(x) = evalpoly(1/x, a)
+            if t >= t_min
+                return p_top * exp(ln_ice(t) - ln_ice(t_top))
+            end
+            p_top *= exp(ln_ice(t_min) - ln_ice(t_top))
+            t_top = t_min
+        end
+        return 0.0
+    end
 
     """
     **Saturation pressure of S2 over liquid sulfur between 717.15 K and 1313 K.**
