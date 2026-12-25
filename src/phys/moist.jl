@@ -418,10 +418,14 @@ module moist
         inside(s, y) = min(path.s1 - s, LAYER_δ_OUT - _expansion(path, s, y),
                             minimum(_dryness(path, s, y)[others]; init=Inf))
 
-        h::Float64 = LAYER_DLNT
+        # Steps of 0.5 K near δ=0, as the gas can be light in a narrow range above a melting point
+        dlnt(s, y) = _expansion(path, s, y) < -LAYER_δ_LOOK ? LAYER_DLNT : SLOPE_DT/2 * exp(-y)
+
+        h::Float64 = dlnt(s, y)
         s_new::Float64 = step(h)
         while inside(s_new, y - h) > 0.0
             s, y = s_new, y - h
+            h = dlnt(s, y)
             s_new = step(h)
         end
         h = _root(h -> inside(step(h), y - h), 0.0, h, 1e-12)
