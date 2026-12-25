@@ -80,6 +80,7 @@ module convect
 
         # Reset arrays
         fill!(atmos.mask_c,     false)
+        fill!(atmos.mask_stop,  false)
         fill!(atmos.flux_cdry,  0.0)
         fill!(atmos.Kzz,        0.0)
         fill!(atmos.λ_conv,     0.0)
@@ -168,7 +169,9 @@ module convect
             end
 
             # Check instability
-            if (staby > 0) && ((δ_min > 0.0) || (atmos.mlt_kstop > 0.0))
+            if (staby > 0) && (δ_min <= 0.0) && (atmos.mlt_kstop == 0.0)
+                atmos.mask_stop[i] = true
+            elseif staby > 0
 
                 # Calculate the mixing length
                 if !atmos.mlt_asymptotic
@@ -187,6 +190,7 @@ module convect
                     atmos.flux_cdry[i] = stopped_flux(lift, atmos.tmp[i-1], log(atmos.p[i]/atmos.p[i-1]),
                                                         conv, mix, mix*rho*f_moist*staby/∇_dry)
                     atmos.Kzz[i] = atmos.mlt_kstop
+                    atmos.mask_stop[i] = true
                     continue
                 end
                 atmos.mask_c[i] = true
@@ -281,6 +285,9 @@ module convect
         # Near-zero value
         Kzz_eps::Float64 = 1.0e-20
 
+        # Mixing in the layers where heavy vapour stops convection does not extend beyond them
+        atmos.Kzz[atmos.mask_stop] .= 0.0
+
         # Find reference index for extension of Kzz, starting from convective regions
         i_Kzz_top::Int64 = atmos.nlev_l # default
         i_Kzz_bot::Int64 = atmos.nlev_l # default
@@ -310,6 +317,7 @@ module convect
 
         # Extend Kzz downwards with constant value
         atmos.Kzz[i_Kzz_bot:end] .= atmos.Kzz[i_Kzz_bot]
+        atmos.Kzz[atmos.mask_stop] .= max(atmos.mlt_kstop, atmos.Kzz_floor)
 
         return true
     end

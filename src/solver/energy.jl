@@ -868,7 +868,8 @@ module solve_energy
                 for i in 3:arr_len-4
                     perturb[i] = (sum(abs, @view r_cur[i-2:i+2]) > perturb_crit) ||
                                     any(@view atmos.mask_l[i-2:i+2]) ||
-                                    any(@view atmos.mask_c[i-2:i+2])
+                                    any(@view atmos.mask_c[i-2:i+2]) ||
+                                    any(@view atmos.mask_stop[i-2:i+2])
                 end
             end
 
@@ -1291,7 +1292,7 @@ module solve_energy
         # ----------------------------------------------------------
         # Print info
         # ----------------------------------------------------------
-        if atmos.num_heavy > 0
+        if convect && (atmos.num_heavy > 0)
             @warn "Saturated gas with heavy vapour is less steep than the moist gradient"
             @warn "    at $(atmos.num_heavy) edges. It is treated as stable."
         end
