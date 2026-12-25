@@ -96,6 +96,10 @@ AGNI measures this with the thermal expansion of saturated gas at constant press
 ```
 where $M_i$, $M_d$ and $M$ are the molar masses of the vapours, of the gases that do not condense, and of the mixture. Convection stops where $\delta < 0$. AGNI takes $\delta$ from its own density function, so the rule holds for any mixture and for each equation of state. The effects of several vapours add up. A vapour counts only if it condenses in the rising gas. In some mixtures it does not: the heat of a second vapour keeps the gas so warm that the first one would evaporate, for example ammonia next to sulfur dioxide in nitrogen. For water in hydrogen at 300 K, convection stops at 0.8 % of the molecules (6.4 % of the mass). Water in N$_2$ or CO$_2$ is the lighter gas, and never stops convection.
 
+![](fig_critical_vapour.png)
+
+*Critical amount of vapour in hydrogen, from the data files of AGNI and with the ideal gas law. Convection stops in saturated gas that contains more vapour than this. The lines end near the critical point of each gas. The steps come from the saturation curves, whose slope changes at the triple point of H$_2$O, and where two curves join: at 213 K for H$_2$S and at 717 K for S$_2$.*
+
 This rule is off by default. The parameter `physics.convection_kstop` switches it on, and it sets the coefficient $K$ of the weak mixing that is left in a layer without convection. Such a layer carries the heat flux
 ```math
 F = \rho K c_p \frac{T}{H} f \left( \nabla_T - \nabla_\text{moist} \right)
