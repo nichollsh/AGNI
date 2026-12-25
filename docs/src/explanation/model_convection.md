@@ -110,7 +110,11 @@ The published values of $K$ differ by a factor of 100. Three-dimensional simulat
 AGNI treats three cases in a special way:
 - The saturation curve of S$_2$ is numerical from 1263 K to its critical point at 1313 K. Its effect on $\delta$ fades out between 1252 K and 1262 K, so that sulfur vapour does not stop convection above that.
 - Saturated gas with $\delta < 0$ that is *less* steep than $\nabla_\text{moist}$ is treated as stable. The solver prints a warning with the number of such edges.
-- Layers without convection do not count as convective regions in the output, but `flux_cdry` includes the heat that is mixed through them.
+- Layers without convection do not count as convective regions in the output, but `flux_cdry` includes the heat that is mixed through them. The array `mask_stop` marks their edges, and $K_{zz}$ equals $K$ there.
+
+The rule has these limits:
+- The gas in a layer without convection is saturated. In the three-dimensional simulations of K2-18 b, the lower half of the layer is not. With the heat flux of that study, the gas below the layer is therefore too cold in AGNI: 461 K at 1 bar with the $K(p)$ of the study (published: 475 K), and 456 K with a constant 0.3 m$^2$ s$^{-1}$ (published: 495 K). Without the rule, it is 316 K.
+- The critical amount of vapour follows from the saturation curve in the data file of the gas. The files of NH$_3$, CH$_4$ and SO$_2$ continue the curve of the liquid below the triple point. It is less steep than that of the ice, so the critical mass of vapour is 26 %, 12 % and 11 % too high at 0.9 of the triple point temperature, in hydrogen with 15 % of helium.
 
 ## Eddy diffusion coefficient $K_{zz}$
 
