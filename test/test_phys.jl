@@ -94,6 +94,37 @@ const lookup_rho = AGNI.consts._lookup_rho
         @test species.get_Psat(H2O, 700.0) >= AGNI.consts.BIGFLOAT  # supercritical
     end
 
+    # Saturation pressure [bar] of the other gases that condense, over liquid up to 0.99 of the
+    # critical point (NIST Chemistry WebBook, fluid properties) and over ice: CO2 at 1 atm, H2S of
+    # Giauque & Blue (1936, table I).
+    @testset "saturation_curves_match_reference_data_over_liquid_and_ice" begin
+        reference = Dict(
+            "CO2" => [(219.954, 5.97976), (250.033, 17.8693), (280.039, 41.6484), (300.007, 67.1423),
+                      (194.686, 1.01325)],
+            "NH3" => [(195.51, 0.0606), (239.711, 1.00699), (300.153, 10.6607), (400.034, 103.034)],
+            "SO2" => [(197.71, 0.01667), (264.321, 1.06799), (349.961, 16.7064), (424.991, 71.7696)],
+            "CH4" => [(94.793, 0.193418), (111.919, 1.03446), (149.921, 10.3624), (188.02, 42.4749)],
+            "O2"  => [(54.37, 0.001466), (90.1574, 1.01003), (120.055, 10.2553), (150.004, 42.1933)],
+            "H2S" => [(212.21, 0.980563), (299.855, 21.0286), (370.047, 85.362),
+                      (164.904, 0.03206), (182.844, 0.16053)],
+        )
+        for (formula, points) in reference
+            gas = species.load_gas("$RES_DIR/thermodynamics/", formula, false, false)
+            psat(T) = species.get_Psat(gas, T) / 1e5
+            for (T, p) in points
+                @test isapprox(psat(T), p; rtol=0.015)
+            end
+            @test all(diff(gas.sat_T) .> 0)
+            @test all(diff(gas.sat_P) .>= 0)
+            @test isapprox(psat(gas.T_trip - 0.01), psat(gas.T_trip + 0.01); rtol=0.02)
+            @test species.get_Psat(gas, gas.T_crit + 1.0) >= AGNI.consts.BIGFLOAT
+        end
+
+        # CO2 ice is far below the last value of the data (0.0153 bar at 154.4 K)
+        CO2 = species.load_gas("$RES_DIR/thermodynamics/", "CO2", false, false)
+        @test 1e-5 < species.get_Psat(CO2, 120.0) / 1e5 < 5e-5
+    end
+
     # S2 over liquid sulfur, from the end of the S2 data (717.15 K) to the critical point of
     # sulfur (1313 K). Pressures are in bar.
     @testset "S2_saturation_curve_continues_to_the_critical_point" begin
