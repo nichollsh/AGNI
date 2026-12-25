@@ -581,9 +581,10 @@ end
         return filter(m -> occursin(r"^ +\d+  ", m), [string(l.message) for l in logs])
     end
     @test_throws InexactError AGNI.run_from_config(_solver_cfg(dx_clip=2))
-    @test length(steps()) > 1
-    @test steps() == steps(dx_clip=false)
-    @test steps() != steps(dx_clip=true)
+    unclipped = steps()
+    @test length(unclipped) > 1
+    @test unclipped == steps(dx_clip=false)
+    @test unclipped != steps(dx_clip=true)
 end
 
 @testset "agni_main" begin

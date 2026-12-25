@@ -209,6 +209,25 @@ end
         end
     end
 
+    # Rain takes water out of a column of pure steam, but it leaves no other gas there
+    @testset "pure_steam_stays_pure_after_rain" begin
+        atmos = _moist_column(Dict("H2O"=>1.0), 500.0, 20.0; nlev=30, p_top=0.1)
+        atmos.tmp .= 495.0 .* (atmos.p ./ atmos.p[end]) .^ 0.15
+        atmosphere.set_tmpl_from_tmp!(atmos)
+        @test chemistry.calc_composition!(atmos, false, false, true) == 0
+        @test minimum(atmos.gas_vmr["H2O"]) < 0.5
+        @test energy.convection!(atmos)
+        @test all(atmos.mask_c[2:20])
+        h2o = atmos.gas_dat["H2O"]
+        for i in 2:20       # these cells are saturated
+            dlnp = 2e-2     # slope of the saturation curve in the middle of the path
+            t_mid = atmos.tmp[i] * (atmos.p[i-1]/atmos.p[i])^(_used_gradient(atmos, i)/2)
+            ps(t) = species.get_Psat(h2o, t)
+            slope = dlnp / log(ps(t_mid*exp(dlnp/2)) / ps(t_mid*exp(-dlnp/2)))
+            @test isapprox(_used_gradient(atmos, i), slope; rtol=5e-2)
+        end
+    end
+
     # The solver needs a gradient that is continuous in temperature. The saturation table is
     #    linear between points at 0.1 K, so its local slope is a staircase. At the melting point
     #    the curve has a kink. (The gradient also does not jump at the critical point.)
@@ -219,6 +238,13 @@ end
         @test maximum(abs, diff(∇)) < 1.2 * abs(∇[end] - ∇[1]) / (length(∇) - 1)
         @test maximum(abs, diff(grad.(271.0:0.02:275.0, 1e4))) < 1e-3
         @test isapprox(grad(647.095, 400e5), grad(647.097, 400e5); atol=2e-3)
+        #    (the table becomes flat at 80 K; condensation never makes the gradient steeper)
+        for pure in (true, false), p in (2e-20, 1e-19)
+            ∇ = [AGNI.moist.saturated_gradient(atmos.gas_dat["H2O"], pure, 0.25, t, p)[1]
+                    for t in 78.5:0.01:82.0]
+            @test maximum(∇) <= 0.25 * (1 + 1e-12)
+            @test maximum(abs, diff(∇)) < 0.02
+        end
     end
 
     # Random parcels, from ice to steam above the critical point. Condensation only warms a
@@ -384,6 +410,17 @@ end
             @test maximum(abs, atmos.tmp .- path) < 1.0
             @test isapprox(atmos.tmpl[end], t_surf)
             @test all(atmos.tmp[1:end-1] .< atmos.tmpl[2:end-1] .< atmos.tmp[2:end])
+        end
+        # the path does not depend on the rain that fell before in the same column
+        for (mix, t_surf, p_surf) in ((Dict("H2O"=>1.0), 500.0, 20.0),
+                                      (Dict("H2O"=>0.8, "He"=>0.2), 400.0, 2.5))
+            new, used = [_moist_column(mix, t_surf, p_surf) for _ in 1:2]
+            used.tmp .= t_surf .* (used.p ./ used.p[end]) .^ 0.2
+            used.evap_efficiency = 0.0      # the lowest cell keeps its H2O
+            @test chemistry.calc_composition!(used, false, false, true) == 0
+            @test setpt.request!(new, ["moist"]) && setpt.request!(used, ["moist"])
+            @test minimum(used.gas_vmr["H2O"]) < 0.1 * used.gas_vmr["H2O"][end]
+            @test isapprox(used.tmp, new.tmp; rtol=1e-3)
         end
         # the path stays finite in thick cells at very low pressure, where it gets very cold
         mix = Dict("H2O"=>0.11, "H2"=>0.06, "CO2"=>0.11, "N2"=>0.15, "He"=>0.35, "CO"=>0.22)
