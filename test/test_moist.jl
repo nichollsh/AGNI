@@ -165,10 +165,9 @@ _in_h2_he(x::Dict) = merge(Dict("H2"=>0.85*(1 - sum(values(x))), "He"=>0.15*(1 -
 _rho_ideal(vaps::Vector, mmw::Float64) =
         (x, t, p) -> p*(sum(x[j]*v.mmw for (j, v) in enumerate(vaps)) + (1 - sum(x))*mmw)/(R_GAS*t)
 
-# Path of a saturated parcel of H2O in H2. Where warm gas is denser, mixing carries the flux
-#    `load`*K*g, and above that the parcel rises. This takes the thickness of each small step of
-#    temperature from the energy across it. It returns the temperature at p1, and the lowest
-#    pressure with dense warm gas. The heat capacity is R/∇_dry, and `rain=false` is a wrong rule.
+# Saturated H2O in H2: where warm gas is denser, mixing carries the flux `load`*K*g, above that
+#    the parcel rises. Each step of temperature gets its thickness from the energy across it.
+#    Returns T at p1 and the lowest pressure with dense warm gas. `rain=false` is a wrong rule.
 function _budget_layer(gases::Dict, ∇_dry::Float64, t0::Float64, p0::Float64, p1::Float64,
                         load::Float64; rain::Bool=true, dt::Float64=0.05)
     h2o = gases["H2O"]
@@ -701,6 +700,7 @@ end
         for (K, moist) in ((-1.0, true), (NaN, true), (-Inf, true), (0.03, false), (0.0, false))
             @test_throws ErrorException _moist_column(mix, 315.0, 1.0; nlev=16, mlt_kstop=K, mlt_moist=moist)
         end
+        @test !atmosphere.CFG_mlt_moist && atmosphere.CFG_mlt_kstop == Inf  # both are off by default
         @test_logs (:warn, r"no effect") match_mode=:any _moist_column(mix, 315.0, 1.0;
                             nlev=16, condensates=String[])
         atmos = _moist_column(mix, 315.0, 1.0; nlev=16)
