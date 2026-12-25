@@ -90,16 +90,14 @@ module convect
         ∇_ad::Float64 = 0.0; ∇_pr::Float64 = 0.0; ∇_μ::Float64 = 0.0; staby::Float64 = 0.0
 
         # Moist convection
-        f_moist::Float64 = 1.0; tmp_par::Float64 = 0.0; x_sat::Float64 = 0.0
+        f_moist::Float64 = 1.0; tmp_par::Float64 = 0.0
         moist::Bool = atmos.mlt_moist && !isempty(atmos.condensates)
         vaps = [atmos.gas_dat[c] for c in atmos.condensates]
         x_trap = [atmos.gas_cvmr[c][end] for c in atmos.condensates] # cold trap, from below
-        x_vap = zeros(Float64, length(vaps))
         dry = [g for g in atmos.gas_names if !(g in atmos.condensates)]
 
         # Layers without convection, because of heavy vapour
         δ::Float64 = 1.0; δ_min::Float64 = 1.0
-        stops::Bool = moist && isfinite(atmos.mlt_kstop)
         atmos.num_heavy = 0
 
         # Loop from bottom upwards (over cell-edges)
@@ -140,16 +138,8 @@ module convect
             # Moist convective lapse rate, for a parcel which rises from the cell below
             f_moist = 1.0
             if moist
-                for (j, c) in enumerate(atmos.condensates)
-                    x_sat     = get_Psat(vaps[j], atmos.tmp[i]) / atmos.p[i]
-                    x_trap[j] = atmos.coldtrap ? min(x_trap[j], x_sat) : x_sat
-                    x_vap[j]  = min(atmos.gas_cvmr[c][i], x_trap[j])
-                end
                 ∇_dry = ∇_ad
-                pure = all(atmos.gas_cvmr[g][i] <= 0.0 for g in dry)
-                rho_x = stops ? _density(atmos, dry, i) : nothing
-                lift(load) = lift_parcel(vaps, pure, x_vap, ∇_dry, atmos.tmp[i], atmos.p[i],
-                                            atmos.p[i-1]; rho=rho_x, load=load)
+                lift, x_vap = _parcel!(x_trap, atmos, vaps, dry, i, ∇_dry)
                 tmp_par, f_moist, δ, δ_min, _ = lift(0.0)
                 # f=1 if nothing condensed. Keep ∇_ad then, without the round-off of log(exp(∇))
                 if f_moist > 1.0
@@ -231,6 +221,20 @@ module convect
 
         return true
     end # end of mlt
+
+    # Parcel of gas that rises from cell i to the cell above: its path as a function of `load` (see
+    #    `moist.lift_parcel`), and its mole fractions of `vaps`. Updates the cold trap `x_trap`.
+    function _parcel!(x_trap::Vector{Float64}, atmos::atmosphere.Atmos_t, vaps::Vector,
+                        dry::Vector{String}, i::Int64, ∇_dry::Float64)
+        x_sat = [get_Psat(v, atmos.tmp[i]) / atmos.p[i] for v in vaps]
+        x_trap .= atmos.coldtrap ? min.(x_trap, x_sat) : x_sat
+        x_vap = [min(atmos.gas_cvmr[c][i], x) for (c, x) in zip(atmos.condensates, x_trap)]
+        pure = all(atmos.gas_cvmr[g][i] <= 0.0 for g in dry)
+        rho = isfinite(atmos.mlt_kstop) ? _density(atmos, dry, i) : nothing
+        lift(load) = lift_parcel(vaps, pure, x_vap, ∇_dry, atmos.tmp[i], atmos.p[i], atmos.p[i-1];
+                                    rho=rho, load=load)
+        return lift, x_vap
+    end
 
     # Density of the gas in cell i as a function of the mole fractions `x` of `condensates`, of
     #    temperature and of pressure. The gases in `dry` keep their proportions.
