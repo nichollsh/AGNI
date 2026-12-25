@@ -12,7 +12,7 @@ module convect
     import ..atmosphere
     import ..phys
     import ..density: calc_rho_mix
-    import ..moist: lift_parcel, stopped_flux
+    import ..moist: lift_parcel, stopped_flux, expansion
     import ..species: get_Psat
 
     # Constants
@@ -29,13 +29,15 @@ module convect
     Convection is dry unless `atmos.mlt_moist=true`. A parcel that rises from the cell below
     an edge then releases the heat of condensation (see `moist.lift_parcel`). Its
     gradient replaces `∇_ad`, and the flux includes the heat of the vapour that it carries.
-    The parcel starts with the H2O which reaches its cell from below: the mixing ratio before
+    The parcel starts with the vapours which reach its cell from below: the mixing ratios before
     rainout and re-evaporation, limited by saturation at the present temperature.
 
     If `atmos.mlt_kstop` is set, convection also stops where saturated gas gets denser when it
     warms, because its vapour is heavy (thermal expansion `δ < 0`). Mixing with the coefficient
     `mlt_kstop` carries the heat there (see `moist.stopped_flux`), as part of `flux_cdry`. The
-    velocity of the convection above and below such a layer is multiplied by `δ^0.5`.
+    velocity of the convection above and below such a layer is multiplied by `δ^0.5`, with the
+    mean of `δ` along the path of the parcel. For `mlt_kstop=0` it is the smallest `δ`, so that
+    the flux fades out before it stops.
 
     Uses the mixing length formulation outlined by Joyce & Tayar (2023), which
     was also implemented in Lee et al. (2024), and also partially outlined in the review by
@@ -97,7 +99,8 @@ module convect
         dry = [g for g in atmos.gas_names if !(g in atmos.condensates)]
 
         # Layers without convection, because of heavy vapour
-        δ::Float64 = 1.0; δ_min::Float64 = 1.0
+        δ::Float64 = 1.0; δ_min::Float64 = 1.0; stop::Float64 = 0.0
+        conv::Float64 = 0.0; mix::Float64 = 0.0
         atmos.num_heavy = 0
 
         # Loop from bottom upwards (over cell-edges)
@@ -139,10 +142,10 @@ module convect
             f_moist = 1.0
             if moist
                 ∇_dry = ∇_ad
-                lift, x_vap = _parcel!(x_trap, atmos, vaps, dry, i, ∇_dry)
-                tmp_par, f_moist, δ, δ_min, _ = lift(0.0)
-                # f=1 if nothing condensed. Keep ∇_ad then, without the round-off of log(exp(∇))
-                if f_moist > 1.0
+                lift, x_vap, dens = _parcel!(x_trap, atmos, vaps, dry, i, ∇_dry)
+                tmp_par, f_moist, δ, δ_min, stop = lift(0.0)
+                # Keep ∇_ad if nothing condensed, without the round-off of log(exp(∇))
+                if (f_moist > 1.0) || (stop > 0.0)
                     ∇_ad = log(atmos.tmp[i]/tmp_par) / log(atmos.p[i]/atmos.p[i-1])
                 end
             end
@@ -157,10 +160,11 @@ module convect
                 staby = ∇_pr - ∇_ad - ∇_μ
             end
 
-            # Heavy vapour in an edge that is less steep than the moist gradient
+            # Saturated gas with heavy vapour that is less steep than the moist gradient
             if (δ_min < 0.0) && (staby < 0.0)
-                atmos.num_heavy += any(get_Psat(vaps[j], atmos.tmp[i-1]) < x_vap[j]*atmos.p[i-1]
-                                        for j in eachindex(vaps))
+                wet = [get_Psat(v, atmos.tmp[i-1]) < x*atmos.p[i-1] for (v, x) in zip(vaps, x_vap)]
+                atmos.num_heavy += any(wet) &&
+                            (expansion(vaps, wet, x_vap, dens, atmos.tmp[i-1], atmos.p[i-1]) < 0.0)
             end
 
             # Check instability
@@ -178,12 +182,10 @@ module convect
 
                 # Heavy vapour stops convection on a part of the way, which mixing has to cross
                 if δ_min < 0.0
-                    atmos.flux_cdry[i] = stopped_flux(lift, atmos.tmp[i-1],
-                                            log(atmos.p[i]/atmos.p[i-1]),
-                                            0.5*rho*c_p*atmos.tmpl[i] * sqrt(atmos.gl[i]/Hp) *
-                                                atmos.λ_conv[i]^2/Hp,
-                                            atmos.mlt_kstop*atmos.gl[i],
-                                            atmos.mlt_kstop*atmos.gl[i]*rho*f_moist*staby/∇_dry)
+                    conv = 0.5*rho*c_p*atmos.tmpl[i] * sqrt(atmos.gl[i]/Hp) * atmos.λ_conv[i]^2/Hp
+                    mix  = atmos.mlt_kstop * atmos.gl[i]
+                    atmos.flux_cdry[i] = stopped_flux(lift, atmos.tmp[i-1], log(atmos.p[i]/atmos.p[i-1]),
+                                                        conv, mix, mix*rho*f_moist*staby/∇_dry)
                     atmos.Kzz[i] = atmos.mlt_kstop
                     continue
                 end
@@ -223,17 +225,24 @@ module convect
     end # end of mlt
 
     # Parcel of gas that rises from cell i to the cell above: its path as a function of `load` (see
-    #    `moist.lift_parcel`), and its mole fractions of `vaps`. Updates the cold trap `x_trap`.
+    #    `moist.lift_parcel`), its mole fractions of `vaps`, and its density as a function of them.
+    #    Updates the cold trap `x_trap`. The gases that did not rain out share the rest, as in
+    #    `chemistry.normalise_vmrs!`.
     function _parcel!(x_trap::Vector{Float64}, atmos::atmosphere.Atmos_t, vaps::Vector,
                         dry::Vector{String}, i::Int64, ∇_dry::Float64)
         x_sat = [get_Psat(v, atmos.tmp[i]) / atmos.p[i] for v in vaps]
         x_trap .= atmos.coldtrap ? min.(x_trap, x_sat) : x_sat
-        x_vap = [min(atmos.gas_cvmr[c][i], x) for (c, x) in zip(atmos.condensates, x_trap)]
+        x_old = [atmos.gas_cvmr[c][i] for c in atmos.condensates]
+        x_vap = min.(x_old, x_trap)
+        rain  = x_vap .< x_old
+        if any(rain) && !all(rain)
+            x_vap[.!rain] .*= (1.0 - sum(x_vap[rain])) / max(1.0 - sum(x_old[rain]), 1e-99)
+        end
         pure = all(atmos.gas_cvmr[g][i] <= 0.0 for g in dry)
         rho = isfinite(atmos.mlt_kstop) ? _density(atmos, dry, i) : nothing
         lift(load) = lift_parcel(vaps, pure, x_vap, ∇_dry, atmos.tmp[i], atmos.p[i], atmos.p[i-1];
                                     rho=rho, load=load)
-        return lift, x_vap
+        return lift, x_vap, rho
     end
 
     # Density of the gas in cell i as a function of the mole fractions `x` of `condensates`, of
