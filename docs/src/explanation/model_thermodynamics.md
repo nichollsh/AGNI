@@ -77,6 +77,14 @@ with coefficients from NIST, evaluated within the Antoine equation's valid tempe
 
 Antoine coefficients are less readily available for refractory condensate species (e.g. Fe, FeO, MgO, Ti, TiO, TiO$_2$, VO). Their saturation curves are instead compiled from the fits tabulated by [woitke_chemistry_2018](@citet), which collates saturation-vapour-pressure relations for condensates relevant to rock-vapour and dust-forming atmospheres from a range of sources (their Table D2).
 
+### Saturation of CO$_2$, NH$_3$, SO$_2$, CH$_4$, O$_2$ and H$_2$S
+
+For these gases AGNI replaces the curve in the data files when it loads them, because an integral with an ideal vapour is wrong by up to a factor of 4 near the critical point, and because the curve over ice needs the heat of sublimation. Over liquid it uses the ancillary equations of CoolProp [bell_coolprop_2014](@citep),
+```math
+\ln\!\left(\frac{p^\text{sat}}{p_\text{crit}}\right) = \frac{T_\text{crit}}{T} \sum_i n_i \left(1 - \frac{T}{T_\text{crit}}\right)^{k_i}
+```
+Over ice it uses polynomials in $1/T$ [fray_sublimation_2009](@citep), shifted so that the 2 curves meet at the triple point. The slope changes there, because ice also needs the heat of melting.
+
 ### Saturation of S$_2$
 
 The S$_2$ data end at 717.15 K, where they follow Eq. 5 of [zahnle_hazes_2016](@citet). The critical point of sulfur is much hotter, at 1313 K and 182 bar [rau_sulphur_1973](@citep). When AGNI loads S$_2$, it continues the curve over liquid sulfur up to this temperature, with $T$ in K:
@@ -95,6 +103,7 @@ The latent heat $L(T)$ is the enthalpy difference between the vapour and condens
 
 AGNI implements temperature-dependent $L(T)$ via tabulated empirical reference data. Sources are:
 - Water: [IAPWS95](@citep) and [feistel_ice_2006](@citep) (below the triple point)
+- CO$_2$, NH$_3$, SO$_2$, CH$_4$, O$_2$ and H$_2$S: fits to the equations of state that give the saturation curve over liquid. Over ice, $L$ follows from the slope of the ice curve with the volume of the real vapour.
 - Other species: [coker_thermo_2007](@citep)
 
 For gases not covered by these data, $L = 0$ is assumed (i.e. their phase changes release no heat). Data are interpolated at runtime.

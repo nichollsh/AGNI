@@ -13,7 +13,7 @@ At each solver iteration the following steps are performed in order:
 
 2. Equilibrium chemistry is calculated across the column (see [Equilibrium chemistry](@ref) below).
 
-3. At each pressure level in the column, super-saturated volatiles are condensed until their partial pressures equal $p^\text{sat}(T_l)$ at the local temperature $T_l$. Cold-trapping is enforced. Condensate produced at high altitudes is re-evaporated into drier layers below in a downward integration, until all rain either re-evaporates in the atmosphere or reaches the surface, where it contributes to the ocean reservoir.
+3. At each pressure level in the column, super-saturated volatiles are condensed until their partial pressures equal $p^\text{sat}(T_l)$ at the local temperature $T_l$. Cold-trapping is enforced. Condensate produced at high altitudes is re-evaporated into drier layers below in a downward integration, until all rain either re-evaporates in the atmosphere or reaches the surface, where it contributes to the ocean reservoir. The parameter `evap_efficiency` sets which fraction of the saturation deficit of a layer the rain can fill, and the rain never adds more vapour than the layer can hold as a gas.
 
 
 ## Oceans
