@@ -76,13 +76,41 @@ A rising parcel also carries more vapour than its surroundings. This multiplies 
 ```math
 f = 1 + \frac{Q}{x_d} \nabla_\text{ad}
 ```
-averaged over the path of the parcel, where the unsaturated part counts as $f = 1$. The factor diverges for pure steam, so it is limited to 1000. In mixtures this has a small effect on the temperatures, because the flux is very sensitive to $\nabla_T - \nabla_\text{moist}$. In a column of pure steam the limit changes the result (by 21 W m$^{-2}$ in a test at 400 K and 3 bar), and the solver does not always converge. The convective velocity depends on the temperatures alone. It does not include the effect of the vapour on the density of the parcel, which stabilises atmospheres that are rich in H$_2$.
+averaged over the path of the parcel, where the unsaturated part counts as $f = 1$. The factor diverges for pure steam, so it is limited to 1000. In mixtures this has a small effect on the temperatures, because the flux is very sensitive to $\nabla_T - \nabla_\text{moist}$. In a column of pure steam the limit changes the result (by 21 W m$^{-2}$ in a test at 400 K and 3 bar), and the solver does not always converge. The convective velocity depends on the temperatures alone. The effect of the vapour on the density of the parcel is a separate option (see [Convection under heavy vapour](@ref)).
 
 The parcel contains the vapour that reaches its cell from below, before rainout and before rain evaporates into the cell, limited by saturation at the temperature of each cell on the way (if `coldtrap = true`). Without condensation, for example of water above its critical point at 647 K, the scheme is identical to the dry one.
 
 This option needs `rainout = true`, `demixing = false`, and the Schwarzschild criterion. It must not be used with `latent_heat = true`, which describes the same heat in a different way (see [Phase change in the atmosphere](@ref)).
 
 The heat flux of a condensing column follows from a gradient that exceeds $\nabla_\text{moist}$ by very little: about $3\times10^{-5}$ to $3\times10^{-4}$ in a hydrogen-rich atmosphere between 0.01 and 1 bar, for a flux near 100 W m$^{-2}$. The default finite-difference width of the solver does not resolve this. We recommend `fd_rel = 1e-7` and `fd_abs = 1e-8` (see [Configuration reference](@ref)).
+
+## Convection under heavy vapour
+
+Warm gas rises because it is lighter than the cold gas around it. Saturated gas is different: when it warms, it also takes up vapour. If the vapour is heavier than the other gases, as steam is in hydrogen, the warm gas can become *denser* than the cold gas. Then it does not rise, and convection stops, however steep the temperature gradient is [leconte_condensation_2017](@citep).
+
+AGNI measures this with the thermal expansion of saturated gas at constant pressure
+```math
+\delta = - \left( \frac{\partial \ln \rho}{\partial \ln T} \right)_p
+\quad \text{which for ideal gases is} \quad
+\delta = 1 - \sum_i x_i \gamma_i \frac{M_i - M_d}{M}
+```
+where $M_i$, $M_d$ and $M$ are the molar masses of the vapours, of the gases that do not condense, and of the mixture. Convection stops where $\delta < 0$. AGNI takes $\delta$ from its own density function, so the rule holds for any mixture and for each equation of state. The effects of several vapours add up. For water in hydrogen at 300 K, convection stops at 0.8 % of the molecules (6.4 % of the mass). Water in N$_2$ or CO$_2$ is the lighter gas, and never stops convection.
+
+This rule is off by default. The parameter `physics.convection_kstop` switches it on, and it sets the coefficient $K$ of the weak mixing that is left in a layer without convection. Such a layer carries the heat flux
+```math
+F = \rho K c_p \frac{T}{H} f \left( \nabla_T - \nabla_\text{moist} \right)
+```
+where $H$ is the pressure scale height and $f$ is the factor of the section above. This is the flux of mixing-length theory with $K$ in place of the mixing by convection, for vapour that rains out of the rising gas. It is zero at $\nabla_\text{moist}$. A weak $K$ needs a steep gradient, so that such a layer can be much thinner than a cell. AGNI therefore finds the layer inside of the cell. It follows the gas upwards from the lower cell on the gradient which carries $F$, until $\delta = 0$. Above that point the gas convects, with a speed that is multiplied by $\sqrt{\delta}$. The flux $F$ is the one for which this path ends at the temperature of the upper cell.
+
+- With `convection_kstop = 0` a cell edge with $\delta < 0$ carries no heat by convection, and radiation has to carry all of it.
+- With a small positive value, the layer becomes as thin as the heat flux needs. This is not the same limit: the flux then depends on what the gas above the layer can radiate.
+
+The published values of $K$ differ by a factor of 100. Three-dimensional simulations give 0.1 to 10 m$^2$ s$^{-1}$ for water in the hydrogen atmosphere of K2-18 b [leconte_3d_2024](@citep), and 0.001 to 0.01 m$^2$ s$^{-1}$ for methane in Uranus and Neptune (read from Figure 8 of [clement_storms_2024](@citet)).
+
+AGNI treats three cases in a special way:
+- The saturation curve of S$_2$ is numerical from 1263 K to its critical point at 1313 K. Its effect on $\delta$ fades out between 1252 K and 1262 K, so that sulfur vapour does not stop convection above that.
+- Saturated gas with $\delta < 0$ that is *less* steep than $\nabla_\text{moist}$ is treated as stable. The solver prints a warning with the number of such edges.
+- Layers without convection do not count as convective regions in the output, but `flux_cdry` includes the heat that is mixed through them.
 
 ## Eddy diffusion coefficient $K_{zz}$
 

@@ -157,6 +157,7 @@ Parameters that describe how the model should treat the physics.
 | `convection    `  | Include vertical heat transport associated with convection (true/false). |
 | `convection_crit` | Criterion for convective stability. Options: (s)chwarzschild, (l)edoux. |
 | `convection_moist` | Include the heat of condensation of the `condensates` in rising parcels (true/false, optional, default false). See [Moist convection](@ref). Requires `rainout=true`, `latent_heat=false`, `demixing=false`, and `convection_crit="s"`. It has no effect without `condensates`. |
+| `convection_kstop` | Mixing coefficient in layers where heavy vapour stops moist convection [m$^2$ s$^{-1}$] (optional). Zero means that these layers carry no heat by convection or mixing. If it is not set, heavy vapour does not stop convection. See [Convection under heavy vapour](@ref). Requires `convection_moist=true`. |
 | `latent_heat   `  | Include vertical heat transport from condensation and evaporation (true/false). |
 | `rainout       `  | Enable condensation and evaporation of condensables aloft. Required for `latent_heat=true`. |
 | `coldtrap      `  | Enable cold-trapping effect on abundances aloft, so that VMR always decreases with height. |
