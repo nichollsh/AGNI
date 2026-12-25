@@ -176,7 +176,8 @@ module moist
         # Warmer gas than that in which the vapours reach the total pressure would boil
         x_0::Float64 = min(x_wet(0.0), 1.0); x_up::Float64 = x_wet(SLOPE_DT)
         dt_up::Float64 = x_up > 1.0 ? SLOPE_DT * log(1.0/x_0) / log(x_up/x_0) : SLOPE_DT
-        δ::Float64 = (ln_rho(-SLOPE_DT) - ln_rho(dt_up)) / log((t + dt_up)/(t - SLOPE_DT))
+        dt_dn::Float64 = min(SLOPE_DT, t/2)     # stay above 0 K
+        δ::Float64 = (ln_rho(-dt_dn) - ln_rho(dt_up)) / log((t + dt_up)/(t - dt_dn))
         isfinite(δ) || error("Thermal expansion is not finite at $t K and $p Pa")
         return δ
     end
