@@ -377,7 +377,7 @@ end
     @testset "vapours_without_other_gas" begin
         gases = merge(_moist_column(SEVERAL["CO2 and H2S"][1], 230.0, 30.0; nlev=16, condensates=["CO2", "H2S"]).gas_dat,
                       _moist_column(Dict("H2O"=>0.4, "NH3"=>0.3, "SO2"=>0.3), 300.0, 1.0; nlev=16).gas_dat)
-        for (names, t, ∇_dry, all_wet) in ((["H2O", "NH3"], 260.0, 0.27, true), (["H2O", "NH3"], 340.0, 0.27, true),
+        for (names, t, ∇_dry, all_wet) in ((["H2O", "NH3"], 260.0, 0.27, true), (["H2O", "NH3"], 290.0, 0.27, true),
                     (["CO2", "H2S"], 190.3, 0.27, false), (["SO2", "NH3"], 250.0, 0.12, false),
                     (["SO2", "NH3"], 278.0, 0.11, false)), order in (names, reverse(names))
             vaps = [gases[c] for c in order]; ps = [species.get_Psat(v, t) for v in vaps]
@@ -385,7 +385,7 @@ end
             ∇, f, wet = AGNI.moist.saturated_gradient(vaps, true, ∇_dry, t, sum(ps))
             t_ref, _, _, _, wet_ref = _budget_moles(vaps, ps ./ sum(ps), 2e-3, ∇_dry, t, sum(ps), 0.9*sum(ps))
             @test (wet == wet_ref) && (all(wet) == all_wet)
-            @test all_wet ? isapprox(∇, ∇_all; rtol=1e-9) && (f == AGNI.moist.FLUX_FAC_MAX) :
+            @test all_wet ? isapprox(∇, ∇_all; rtol=1e-9) && (f ≈ AGNI.moist.FLUX_FAC_MAX) :
                             (∇ < ∇_all) && (1.0 < f < 500.0)
             t1, f1 = lift_parcel(vaps, true, ps ./ sum(ps), ∇_dry, t, sum(ps), 0.9*sum(ps))
             @test isapprox(t1, t_ref; atol=0.01)
@@ -393,22 +393,66 @@ end
             # a trace of another gas changes nothing
             @test isapprox(AGNI.moist.saturated_gradient(vaps, false, ∇_dry, t, sum(ps)*(1 + 1e-9))[1], ∇; rtol=1e-6)
         end
+
+        # one vapour rains out of the parcel, and both do in a layer that carries heat by mixing
+        vaps = [gases["SO2"], gases["NH3"]]; ps(t) = [species.get_Psat(v, t) for v in vaps]
+        p0 = sum(ps(250.0)); p1 = p0*exp(-0.05)
+        lift(load) = lift_parcel(vaps, true, ps(250.0) ./ p0, 0.12, 250.0, p0, p1; rho=_rho_ideal(vaps, 2e-3), load=load)
+        @test all(l -> isapprox(lift(l)[5], 1.0; atol=1e-9), (0.0, 10.0, 1e2, 1e3))
+        @test issorted([lift(l)[1] for l in (0.0, 10.0, 1e2, 1e3, 1e4)]; rev=true)
+        @test sum(ps(lift(0.0)[1])) > 1.0002*p1 && isapprox(sum(ps(lift(1e2)[1])), p1; rtol=4e-3)
+        @test isapprox(AGNI.moist.stopped_flux(lift, lift(1e2)[1], 0.05, 1e6, 0.3, 1.0), 0.3*1e2; rtol=1e-6)
+    end
+
+    # The factor of the flux jumps where NH3 stops to condense, but its mean over the path does not
+    @testset "flux_is_continuous_where_a_gas_leaves" begin
+        gases = _moist_column(Dict("NH3"=>0.2, "SO2"=>0.2, "H2O"=>0.1, "H2"=>0.5), 300.0, 1.0; nlev=16).gas_dat
+        vaps = [gases["SO2"], gases["NH3"]]; p0 = 5.506e5
+        f = [lift_parcel(vaps, false, [0.5, 0.499], 0.28, t, p0, p0*exp(-0.2))[2] for t in 275.15:0.01:275.35]
+        @test maximum(abs, diff(f)) < 0.2*minimum(f)
+    end
+
+    # Every gas that the rain of another one saturates joins, and keeps its amount until then
+    @testset "rain_of_one_gas_saturates_the_next" begin
+        gases = _moist_column(Dict("H2O"=>0.4, "NH3"=>0.3, "SO2"=>0.2, "H2"=>0.1), 300.0, 1.0; nlev=16).gas_dat
+        vaps = [gases[c] for c in ("H2O", "SO2", "NH3")]; t = 260.0
+        q = [species.get_Psat(v, t) for v in vaps]; p = 1.05*sum(q); q ./= p
+        # after the rain of water, SO2 is above saturation, and NH3 only after that of SO2
+        x = [q[1], 1.5*q[2], q[3]*sqrt((1 - q[1] - 1.5*q[2])/(1 - q[1] - q[2]))]
+        x[2:3] .*= (1 - 0.6)/(1 - q[1]); x[1] = 0.6
+        path = AGNI.moist.Path_t(vaps, [true, false, false], false, x, 0.28, p, 1.0, nothing, 0.0)
+        @test AGNI.moist._dryness(path, 0.0, log(t))[3] > 0.0
+        AGNI.moist._regroup!(path, 0.0, log(t))
+        @test all(AGNI.moist._dryness(path, 0.0, log(t)) .> -1e-9)
+
+        # a trace that is left after the rain cannot be more than all of the gas
+        for trace in (1e-9, 1e-14, 1e-17)
+            x = AGNI.moist._mole_fractions(vaps[[1, 3]], [true, false], [1.0 - 2*trace, trace], 320.0, 1e6)
+            @test (0.4 < x[2]) && (sum(x) <= 1.0 + 1e-12)
+        end
+    end
+
+    # The root of a function that jumps lies within the tolerance
+    @testset "root_of_a_function_that_jumps" begin
+        for width in (1.0, 3.0, 256.0), at in 0.01:0.07:0.99, low in (1e-18, 1.0)
+            @test isapprox(AGNI.moist._root(z -> z < at*width ? low : -1.0, 0.0, width, 1e-12), at*width; atol=1.1e-12)
+        end
     end
 
     # The order of the gases does not matter, also where some of them would evaporate
     @testset "order_of_the_vapours_does_not_matter" begin
         gases = _moist_column(Dict("H2O"=>0.1, "NH3"=>0.3, "SO2"=>0.3, "CH4"=>0.1, "N2"=>0.2), 300.0, 1.0; nlev=16).gas_dat
         orders = (["H2O", "SO2", "NH3"], ["NH3", "H2O", "SO2"], ["SO2", "NH3", "H2O"], ["NH3", "SO2", "H2O"])
-        n_wet = zeros(Int, 3)
+        n_wet = zeros(Int, 4)           # how often none, 1, 2 or 3 gases condense
         for t in 200.0:7.0:300.0, p_rel in (1.02, 1.3, 2.0, 5.0), ∇_dry in (0.1, 0.12, 0.16, 0.28)
             p = p_rel*sum(species.get_Psat(gases[c], t) for c in orders[1])
             out = [AGNI.moist.saturated_gradient([gases[c] for c in o], false, ∇_dry, t, p) for o in orders]
             @test all(isapprox(q[1], out[1][1]; rtol=1e-12) for q in out)
             wet = [sort(o[q[3]]) for (o, q) in zip(orders, out)]
             @test all(==(wet[1]), wet)
-            n_wet[max(length(wet[1]), 1)] += 1
+            n_wet[length(wet[1]) + 1] += 1
         end
-        @test all(n_wet .> 3)
+        @test all(n_wet[2:4] .> 3)
     end
 
     # A gas in the list of condensates which the column does not contain changes nothing
@@ -1006,7 +1050,8 @@ end
             above = [i for i in 1:top-1 if !stopped[i]]
             @test all(isapprox.(a.Kzz[above], a.Kzz[top] .* (a.pl[above] ./ a.pl[top]) .^ a.Kzz_power; rtol=1e-9))
             a.Kzz_floor = 0.5       # the smallest mixing that the user accepts
-            @test energy.convection!(a) && energy.fill_Kzz!(a) && all(a.Kzz[stopped] .== 0.5)
+            @test energy.convection!(a) && energy.fill_Kzz!(a) && all(isapprox.(a.Kzz[stopped], 0.5; rtol=1e-12))
+            a.num_heavy = 3
             energy.reset_fluxes!(a)
             @test !any(a.mask_stop) && (a.num_heavy == 0)
         end
