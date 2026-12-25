@@ -902,6 +902,24 @@ end
         end
     end
 
+    # The gradient in a layer without convection is steeper than that of a rising parcel. A gas that
+    #    would evaporate in the parcel can rain out there, and it then carries heat as the others do.
+    @testset "all_gases_that_rain_out_carry_the_flux" begin
+        gases = _moist_column(Dict("CO2"=>0.2, "H2S"=>0.2, "SO2"=>0.1, "NH3"=>0.1, "H2"=>0.3, "N2"=>0.1), 300.0, 1.0; nlev=16,
+                                condensates=["CO2", "H2S", "SO2", "NH3"]).gas_dat; n = 0
+        for (names, dry, ∇_dry, t0, x_rel, p0, load) in ((["CO2", "H2S", "SO2"], "H2", 0.15, 266.0, [0.9, 1.0, 1.0], 9e6, 900.0),
+                                                    (["SO2", "NH3"], "N2", 0.12, 260.0, [1.0, 0.95], 6e5, 100.0),
+                                                    (["SO2", "NH3"], "N2", 0.12, 260.0, [1.0, 1.0], 6e5, 10.0))
+            v = [gases[c] for c in names]; rho = _rho_ideal(v, gases[dry].mmw); m = gases[dry].mmw
+            x0 = x_rel .* [species.get_Psat(q, t0) for q in v] ./ p0; p1 = p0*exp(-0.05)
+            t1, _, _, _, stop = lift_parcel(v, false, x0, ∇_dry, t0, p0, p1; rho=rho, load=load)
+            t_ref, r, len, _, wet = _budget_moles(v, x0, m, ∇_dry, t0, p0, p1; load=load, n=4000)
+            @test isapprox(t1, t_ref; atol=0.1) && isapprox(stop*0.05, len; atol=2e-3)
+            n += any(.!wet .& (r .< 0.999*x0))      # would evaporate in the parcel, and rains out here
+        end
+        @test n > 0
+    end
+
     # With very weak mixing, the layer without convection is thinner than the round-off of the path
     @testset "very_weak_mixing" begin
         gases = _moist_column(Dict("SO2"=>0.2, "NH3"=>0.4, "H2O"=>0.1, "N2"=>0.2, "H2"=>0.1), 300.0, 1.0; nlev=16,
