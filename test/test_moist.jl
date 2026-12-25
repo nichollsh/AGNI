@@ -762,6 +762,19 @@ end
         @test abs(δ(b) - δ_ref) > 0.05*abs(δ_ref)
     end
 
+    # The density table of H2 begins at 101 K. Colder gas with only a trace of water convects as
+    #    without the stop of convection, and at 1 bar it stays close to an ideal gas.
+    @testset "traces_of_vapour_do_not_stop_convection_in_cold_gas" begin
+        for t in (80.0, 99.0, 130.0), p in (1e-3, 1.0)
+            a, b, c = [_heavy_column(Dict("H2O"=>0.05, "H2"=>0.95), t, p, 0.45; nlev=16, p_top=p/20,
+                                        real_gas=true, mlt_kstop=K) for K in (Inf, 0.03, 0.0)]
+            @test a.tmp[1] < 101.0 && any(a.flux_cdry .> 0.0)
+            for d in (b, c)
+                @test !any(d.mask_stop) && isapprox(d.flux_cdry, a.flux_cdry; rtol=0.02)
+            end
+        end
+    end
+
     # The effects of 2 heavy vapours add up: each alone lets convection go on, but not both
     @testset "heavy_vapours_add_up" begin
         cond = ["CO2", "H2S"]
