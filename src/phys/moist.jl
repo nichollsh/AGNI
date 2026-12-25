@@ -209,6 +209,28 @@ module moist
     end
 
     """
+    **Mole fractions of vapours after rain.**
+
+    The gases that do not rain share the rest as they did before.
+
+    Arguments:
+    - `x::Vector{Float64}`      mole fractions of the vapours before the rain
+    - `x_max::Vector{Float64}`  largest mole fractions, e.g. at saturation
+    - `x_dry::Float64`          mole fraction of all other gases before the rain
+
+    Returns:
+    - `x_vap::Vector{Float64}`  mole fractions of the vapours after the rain
+    """
+    function rain_out(x::Vector{Float64}, x_max::Vector{Float64}, x_dry::Float64)::Vector{Float64}
+        x_vap = min.(x, x_max)
+        rain = x_vap .< x
+        if any(rain) && !all(rain)
+            x_vap[.!rain] .*= (1.0 - sum(x_vap[rain])) / max(x_dry + sum(x[.!rain]), 1e-99)
+        end
+        return x_vap
+    end
+
+    """
     **Lift a parcel of gas from one pressure to another, with condensation.**
 
     The parcel follows the dry gradient `∇_dry` up to its first condensation level, and then the
@@ -524,6 +546,6 @@ module moist
         return s_hi
     end
 
-    export saturated_gradient, lift_parcel, stopped_flux
+    export saturated_gradient, lift_parcel, stopped_flux, rain_out
 
 end # end module

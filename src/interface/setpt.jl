@@ -8,7 +8,7 @@ module setpt
     import ..consts: SMALLFLOAT
     import ..phys
     import ..species
-    import ..moist: lift_parcel
+    import ..moist: lift_parcel, rain_out
     import ..atmosphere
     import ..chemistry
     import ..guillot
@@ -571,18 +571,17 @@ module setpt
         vaps = [atmos.gas_dat[c] for c in atmos.condensates]
         dry = [g for g in atmos.gas_names if !(g in atmos.condensates)]
         x_bot::Vector{Float64} = [atmos.gas_vmr[c][end] for c in atmos.condensates]
-        pure::Bool = all(atmos.gas_vmr[g][end] <= 0.0 for g in dry)
-        x_vap = zeros(Float64, length(vaps)); c_vap = similar(x_vap)
+        x_dry_bot::Float64 = sum(atmos.gas_vmr[g][end] for g in dry; init=0.0)
+        pure::Bool = x_dry_bot <= 0.0
+        x_vap = copy(x_bot); c_vap = similar(x_vap)
         c_mol::Float64 = 0.0; c_dry::Float64 = 0.0; tmp_par::Float64 = 0.0
 
         for i in range(start=atmos.nlev_c, stop=2, step=-1)
 
             # Condensing gases in the parcel, which has rained out down to saturation, with
             #    their molar heat capacities [J mol-1 K-1]
-            for j in eachindex(vaps)
-                x_vap[j] = min(x_bot[j], species.get_Psat(vaps[j], atmos.tmp[i]) / atmos.p[i])
-                c_vap[j] = species.get_Cp(vaps[j], atmos.tmp[i]) * vaps[j].mmw
-            end
+            x_vap = rain_out(x_bot, [species.get_Psat(v, atmos.tmp[i]) / atmos.p[i] for v in vaps], x_dry_bot)
+            c_vap = [species.get_Cp(v, atmos.tmp[i]) * v.mmw for v in vaps]
 
             # Molar heat capacity of the parcel. Its other gases have that of the same gases in
             #    the cell, or in the cell below if this one has none.
@@ -594,7 +593,7 @@ module setpt
             c_mol = pure ? sum(c_vap .* x_vap) / sum(x_vap) :
                             (1.0 - sum(x_vap)) * c_dry + sum(x_vap .* c_vap)
 
-            tmp_par, _ = lift_parcel(vaps, pure, x_bot, phys.R_gas/c_mol,
+            tmp_par, _ = lift_parcel(vaps, pure, x_vap, phys.R_gas/c_mol,
                                         atmos.tmp[i], atmos.p[i], atmos.p[i-1])
             atmos.tmp[i-1] = max(tmp_par, atmos.tmp_floor)
         end

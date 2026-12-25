@@ -12,7 +12,7 @@ module convect
     import ..atmosphere
     import ..phys
     import ..density: calc_rho_mix
-    import ..moist: lift_parcel, stopped_flux, expansion
+    import ..moist: lift_parcel, stopped_flux, expansion, rain_out
     import ..species: get_Psat
 
     # Constants
@@ -236,11 +236,7 @@ module convect
         x_trap .= atmos.coldtrap ? min.(x_trap, x_sat) : x_sat
         x_old = [atmos.gas_cvmr[c][i] for c in atmos.condensates]
         x_dry = sum(atmos.gas_cvmr[g][i] for g in dry; init=0.0)
-        x_vap = min.(x_old, x_trap)
-        rain  = x_vap .< x_old
-        if any(rain) && !all(rain)
-            x_vap[.!rain] .*= (1.0 - sum(x_vap[rain])) / max(x_dry + sum(x_old[.!rain]), 1e-99)
-        end
+        x_vap = rain_out(x_old, x_trap, x_dry)
         pure = x_dry <= 0.0
         rho = isfinite(atmos.mlt_kstop) ? _density(atmos, dry, i) : nothing
         lift(load) = lift_parcel(vaps, pure, x_vap, ∇_dry, atmos.tmp[i], atmos.p[i], atmos.p[i-1];
