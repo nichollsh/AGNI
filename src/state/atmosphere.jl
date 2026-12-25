@@ -50,6 +50,7 @@ module atmosphere
     const CFG_mlt_criterion::Char       = 's'
     const CFG_mlt_moist::Bool           = false
     const CFG_mlt_kstop::Float64        = Inf   # convection never stops
+    const KSTOP_RANGE::Tuple{Float64,Float64} = (1e-8, 1e8)  # allowed values above zero [m2 s-1]
     const CFG_tmp_magma::Float64        = 3000.0
     const CFG_skin_d::Float64           = 0.05
     const CFG_skin_k::Float64           = 2.0
@@ -695,7 +696,7 @@ module atmosphere
     - `mlt_asymptotic::Bool`            mixing length scales asymptotically, but ~0 near ground
     - `mlt_criterion::Char`             MLT stability criterion. Options: (s)chwarzschild, (l)edoux.
     - `mlt_moist::Bool`                 MLT includes the heat of condensation of all condensates. Needs rainout.
-    - `mlt_kstop::Float64`              mixing coefficient where heavy vapour stops moist convection [m2 s-1]. Convection never stops if infinite.
+    - `mlt_kstop::Real`                 mixing coefficient where heavy vapour stops moist convection [m2 s-1]: zero, or 1e-8 to 1e8. Convection never stops if infinite.
     - `tmp_magma::Float64`              mantle temperature [K] for sol_type==2.
     - `skin_d::Float64`                 skin thickness [m].
     - `skin_k::Float64`                 skin thermal conductivity [W m-1 K-1].
@@ -770,7 +771,7 @@ module atmosphere
                     mlt_asymptotic::Bool =      CFG_mlt_asymptotic,
                     mlt_criterion::Char =       CFG_mlt_criterion,
                     mlt_moist::Bool =           CFG_mlt_moist,
-                    mlt_kstop::Float64 =        CFG_mlt_kstop,
+                    mlt_kstop =                 CFG_mlt_kstop,
 
                     tmp_magma::Float64 =        CFG_tmp_magma,
                     skin_d::Float64 =           CFG_skin_d,
@@ -1049,7 +1050,6 @@ module atmosphere
         atmos.mlt_asymptotic =  mlt_asymptotic
         atmos.mlt_criterion =   mlt_criterion
         atmos.mlt_moist =       mlt_moist
-        atmos.mlt_kstop =       mlt_kstop
         atmos.num_heavy =       0
 
         atmos.surf_roughness = surf_roughness
@@ -1072,9 +1072,15 @@ module atmosphere
             @error "Moist convection requires `mlt_criterion='s'` and `demixing=false`"
             return false
         end
-        if !(atmos.mlt_kstop >= 0.0) || (isfinite(atmos.mlt_kstop) && !atmos.mlt_moist)
-            @error "`mlt_kstop` must be a positive number or zero, and it requires `mlt_moist=true`"
-            @error "    Got: $(atmos.mlt_kstop)"
+        if !(mlt_kstop isa Real) || (mlt_kstop isa Bool) ||
+                !((mlt_kstop in (0, Inf)) || (KSTOP_RANGE[1] <= mlt_kstop <= KSTOP_RANGE[2]))
+            @error "`mlt_kstop` must be zero, within $KSTOP_RANGE m2 s-1, or infinite"
+            @error "    Got: $mlt_kstop"
+            return false
+        end
+        atmos.mlt_kstop = mlt_kstop
+        if isfinite(atmos.mlt_kstop) && !atmos.mlt_moist
+            @error "`mlt_kstop` requires `mlt_moist=true`"
             return false
         end
 
@@ -1505,6 +1511,19 @@ module atmosphere
             end
         end
 
+        # Validate condensate names
+        for c in condensates
+            if !(c in atmos.gas_names)
+                @error "Invalid condensate. '$c' is not in gas list"
+                return false
+            end
+        end
+        if !allunique(condensates)
+            @error "Invalid condensates. A gas is listed twice: $condensates"
+            return false
+        end
+        atmos.condense_any = length(condensates) > 0
+
         # store condensates
         forced_dry = Set{String}()
         for c in condensates
@@ -1521,17 +1540,6 @@ module atmosphere
 
         if atmos.mlt_moist && isempty(atmos.condensates)
             @warn "Moist convection has no effect without condensates"
-        end
-
-        # Validate condensate names
-        atmos.condense_any = length(condensates) > 0
-        if atmos.condense_any
-            for c in condensates
-                if !(c in atmos.gas_names)
-                    @error "Invalid condensate. '$c' is not in gas list"
-                    return false
-                end
-            end
         end
 
         # Ocean params

@@ -541,13 +541,6 @@ module AGNI
             return false
         end
 
-        # mixing where heavy vapour stops moist convection
-        mlt_kstop = get(cfg["physics"], "convection_kstop", nothing)
-        if !isnothing(mlt_kstop) && (!isa(mlt_kstop, Real) || isa(mlt_kstop, Bool) || !isfinite(mlt_kstop))
-            @error "Config: `convection_kstop` must be a number [m2 s-1]. Got: $mlt_kstop"
-            return false
-        end
-
         # Create atmosphere structure
         @debug "Instantiate atmosphere"
         atmos::atmosphere.Atmos_t = atmosphere.Atmos_t()
@@ -595,7 +588,7 @@ module AGNI
                                 surface_material=surface_mat, albedo_s=albedo_s,
                                 mlt_criterion=only(cfg["physics"]["convection_crit"][1]),
                                 mlt_moist=mlt_moist,
-                                mlt_kstop=Float64(something(mlt_kstop, atmosphere.CFG_mlt_kstop)),
+                                mlt_kstop=get(cfg["physics"], "convection_kstop", atmosphere.CFG_mlt_kstop),
                                 rfm_parfile=rfm_parfile,
                                 κ_grey_lw=κ_grey_lw,
                                 κ_grey_sw=κ_grey_sw
