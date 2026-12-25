@@ -413,14 +413,14 @@ end
         end
         # the path does not depend on the rain that fell before in the same column
         for (mix, t_surf, p_surf) in ((Dict("H2O"=>1.0), 500.0, 20.0),
-                                      (Dict("H2O"=>0.8, "He"=>0.2), 400.0, 2.5))
+                                      (Dict("H2O"=>0.8, "He"=>0.2), 600.0, 50.0))
             new, used = [_moist_column(mix, t_surf, p_surf) for _ in 1:2]
-            used.tmp .= t_surf .* (used.p ./ used.p[end]) .^ 0.2
+            used.tmp .= t_surf .* (used.p ./ used.p[end]) .^ 0.35
             used.evap_efficiency = 0.0      # the lowest cell keeps its H2O
             @test chemistry.calc_composition!(used, false, false, true) == 0
             @test setpt.request!(new, ["moist"]) && setpt.request!(used, ["moist"])
             @test minimum(used.gas_vmr["H2O"]) < 0.1 * used.gas_vmr["H2O"][end]
-            @test isapprox(used.tmp, new.tmp; rtol=1e-3)
+            @test maximum(abs, used.tmp .- new.tmp) < 0.01
         end
         # the path stays finite in thick cells at very low pressure, where it gets very cold
         mix = Dict("H2O"=>0.11, "H2"=>0.06, "CO2"=>0.11, "N2"=>0.15, "He"=>0.35, "CO"=>0.22)
