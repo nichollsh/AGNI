@@ -17,6 +17,7 @@ module moist
     const LIFT_STEPS::Int64    = 8       # RK4 steps along the saturated part of a path
     const LCL_ITERS::Int64     = 60      # bisections to find the first condensation level
     const ROOT_ITERS::Int64    = 100     # largest number of iterations to find a root
+    const LOWEST_ITERS::Int64  = 24      # iterations to find the lowest value of a function
     const LAYER_DLNT::Float64  = 0.02    # step in ln(T) through a layer without convection
     const LAYER_δ_MIN::Float64 = 1.0e-7  # thermal expansion that counts as zero
     const LAYER_δ_OUT::Float64 = 1.0e-5  # thermal expansion at the top of a layer without convection
@@ -353,10 +354,10 @@ module moist
     # Update which gases condense from s on: those at saturation, unless they would evaporate. Such a
     #    gas keeps the amount that it has here.
     function _regroup!(path::Path_t, s::Float64, y::Float64)
-        joins = _dryness(path, s, y) .< 1e-9
-        while any(joins)            # the rain of one gas can saturate the next
-            path.wet .|= joins
+        while true                  # the rain of one gas can saturate the next
             joins = _dryness(path, s, y) .< 1e-9
+            any(joins) || break
+            path.wet .|= joins
         end
         wet = _gradient(path, s, y)[3]
         wet == path.wet && return
@@ -394,10 +395,15 @@ module moist
                     #    at the start, which can be the top of a layer
                     n = 4*ceil(Int, (exp(y) - exp(_step(path, s, y, h)[1])) / SLOPE_DT)
                     z_i = [h*(j/n)^2 for j in 0:n]; δ_i = margin.(z_i)
+                    # ... and at the lowest value between these places
+                    low = [j for j in 2:n+1 if 0.0 < δ_i[j] <= min(δ_i[j-1], δ_i[min(j+1, n+1)], LAYER_δ_LOOK)]
+                    append!(z_i, [_lowest(margin, z_i[j-1], z_i[min(j+1, n+1)]) for j in low])
+                    sort!(z_i)
+                    isempty(low) || (δ_i = margin.(z_i))
                 end
-                k = something(findfirst(j -> δ_i[j] < 0.0, 2:length(z_i)), 0)
-                k > 0 && (z = _root(margin, z_i[k], z_i[k+1], 1e-12))
-                δ_min = min(δ_min, minimum(δ_i[k > 0 ? (1:k) : (1:end)]))
+                j = findnext(<(0.0), δ_i, 2)
+                isnothing(j) || (z = _root(margin, z_i[j-1], z_i[j], 1e-12))
+                δ_min = min(δ_min, minimum(isnothing(j) ? δ_i : δ_i[1:j-1]))
             end
             y_new, f_mid, y_mid, wet, wet_end = _step(path, s, y, z)
             if (wet != path.wet) || (wet_end != path.wet)   # end there, as the flux factor jumps
@@ -460,19 +466,24 @@ module moist
         inside(s, y) = min(path.s1 - s, LAYER_δ_OUT - _expansion(path, s, y),
                             minimum(_dryness(path, s, y)[others]; init=Inf))
 
-        # Steps of 0.5 K near δ=0, as the gas can be light in a narrow range above a melting point
-        dlnt(s, y) = _expansion(path, s, y) < -LAYER_δ_LOOK ? LAYER_DLNT : SLOPE_DT/2 * exp(-y)
-
-        h::Float64 = dlnt(s, y)
-        s_new::Float64 = step(h)
-        while inside(s_new, y - h) > 0.0
-            s, y = s_new, y - h
+        edge(h) = inside(step(h), y - h)
+        heavy(h) = LAYER_δ_OUT - _expansion(path, step(h), y - h)
+        h::Float64 = LAYER_DLNT; rises::Bool = true         # does δ rise at the end of a step?
+        while true
+            # Steps of 1 K near δ=0, as the gas can be light in a narrow range above a melting point
+            near = _expansion(path, s, y) > -LAYER_δ_LOOK
+            h = near ? SLOPE_DT * exp(-y) : LAYER_DLNT
+            if near
+                rose = rises; rises = heavy(0.99h) > heavy(h)
+                top = rose && !rises ? _lowest(heavy, 0.0, h) : h
+                (top < h) && (edge(top) <= 0.0) && (h = top; break)
+            end
+            edge(h) > 0.0 || break
+            s, y = step(h), y - h
             layer(s, y)[3] == path.wet || return s, y
             others .= .!saturated(s, y)
-            h = dlnt(s, y)
-            s_new = step(h)
         end
-        h = _root(h -> inside(step(h), y - h), 0.0, h, 1e-12)
+        h = _root(edge, 0.0, h, 1e-12)
         s_new = step(h)
         return (path.s1 - s_new < 1e-10 ? path.s1 : s_new), y - h
     end
@@ -534,6 +545,22 @@ module moist
             b, f_b = c, f_c
         end
         return f_b <= 0.0 ? b : a
+    end
+
+    # Place of the lowest value of a function between a and b (golden-section search), or a place where
+    #    it is negative
+    function _lowest(fun::Function, a::Float64, b::Float64)::Float64
+        r::Float64 = (sqrt(5.0) - 1.0)/2
+        c::Float64 = b - r*(b - a); d::Float64 = a + r*(b - a); f_c::Float64 = fun(c); f_d::Float64 = fun(d)
+        for _ in 1:LOWEST_ITERS
+            min(f_c, f_d) < 0.0 && break
+            if f_c < f_d
+                b, d, f_d = d, c, f_c; c = b - r*(b - a); f_c = fun(c)
+            else
+                a, c, f_c = c, d, f_d; d = a + r*(b - a); f_d = fun(d)
+            end
+        end
+        return f_c < f_d ? c : d
     end
 
     # First place between s_lo and s_hi where a condition holds, by bisection
