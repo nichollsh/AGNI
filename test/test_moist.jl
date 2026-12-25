@@ -775,6 +775,25 @@ end
         end
     end
 
+    # The solver tries cells at its lowest temperature of 3 K, and a parcel that rises there gets below 1 K
+    @testset "cells_at_the_lowest_temperature_have_finite_fluxes" begin
+        gases = _moist_column(_in_h2_he(Dict("SO2"=>0.005)), 300.0, 1.0; nlev=16, condensates=["SO2"]).gas_dat
+        vaps = [gases["SO2"]]; rho = _rho_ideal(vaps, 0.85*gases["H2"].mmw + 0.15*gases["He"].mmw)
+        for t in (0.4, 0.97, 1.0, 3.0)      # without vapour it is ideal gas
+            @test isapprox(AGNI.moist.expansion(vaps, [false], [0.0], rho, t, 10.0), 1.0; rtol=1e-9)
+        end
+        for real_gas in (false, true)
+            atmos = _heavy_column(_in_h2_he(Dict("SO2"=>0.005)), 150.0, 1.0, 0.2; nlev=16, p_top=1e-4,
+                                    condensates=["SO2"], real_gas=real_gas, mlt_kstop=0.3)
+            tmp = copy(atmos.tmp)
+            for i in 1:15
+                atmos.tmp .= tmp; atmos.tmp[i:i+1] .= 3.0
+                atmosphere.calc_layer_props!(atmos)
+                @test energy.convection!(atmos) && all(isfinite, atmos.flux_cdry)
+            end
+        end
+    end
+
     # The effects of 2 heavy vapours add up: each alone lets convection go on, but not both
     @testset "heavy_vapours_add_up" begin
         cond = ["CO2", "H2S"]
