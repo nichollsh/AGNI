@@ -60,24 +60,25 @@ $\alpha_\text{MLT}$ is a dimensionless mixing-length efficiency parameter, analo
 
 ## Moist convection
 
-A parcel which contains water vapour condenses part of it on the way up, and the released heat warms the parcel. Its temperature then falls more slowly than on the dry adiabat. AGNI includes this effect when `physics.convection_moist = true`. The scheme treats H$_2$O only, which must be one of the `condensates`, and it assumes that the condensate leaves the parcel at once (a pseudoadiabat). The latent heat of other condensates is neglected.
+A parcel which contains a condensable gas condenses part of it on the way up, and the released heat warms the parcel. Its temperature then falls more slowly than on the dry adiabat. AGNI includes this effect when `physics.convection_moist = true`. The scheme treats all gases in `condensates`, and it assumes that the condensate leaves the parcel at once (a pseudoadiabat).
 
 At each cell edge, a parcel starts from the cell below. It first follows the dry gradient $\nabla_\text{ad}$. From its condensation level onwards, it follows [graham_multispecies_2021](@citep)
 ```math
-\nabla_\text{moist} = \frac{x_d + x_v \, \beta}{x_d / \nabla_\text{ad} + x_v \, \beta \, \gamma}
+\nabla_\text{moist} = \frac{x_d + \sum_i x_i \beta_i}{x_d / \nabla_\text{ad} + Q}
 \quad \text{with} \quad
-\beta = \frac{L}{R T}, \quad
-\gamma = \frac{d \ln p_\text{sat}}{d \ln T}
+Q = \sum_i x_i \beta_i \gamma_i + \sum_{i,j} x_i x_j \beta_i (\gamma_j - \gamma_i), \quad
+\beta_i = \frac{L_i}{R T}, \quad
+\gamma_i = \frac{d \ln p_{\text{sat},i}}{d \ln T}
 ```
-where $x_v = p_\text{sat}/p$ and $x_d = 1 - x_v$ are the mole fractions of the vapour and of the other gases, and $L$ is the molar latent heat. In an ideal gas $1/\nabla_\text{ad} = C_p/R$, where $C_p$ is the molar heat capacity of the mixture. Equation 1 of the paper has $\beta^2$ in place of $\beta\gamma$. The two agree for an ideal vapour, because of the Clausius-Clapeyron relation. The tabulated saturation curve of real steam is steeper than that at high pressures (at 600 K, $\gamma = 7.8$ and $\beta = 4.2$), so AGNI uses the slope of its table. The mean gradient of the parcel between the two cells replaces $\nabla_\text{ad}$ in the stability criterion and in the equations of mixing-length theory.
+where $x_i = p_{\text{sat},i}/p$ and $x_d = 1 - \sum_i x_i$ are the mole fractions of the vapours and of the other gases, and $L_i$ is the molar latent heat. For one vapour the second sum in $Q$ is zero. A gas joins the sums at its own condensation level. The data files of S$_2$ and H$_2$S have no latent heat. AGNI then sets $\beta_i = \gamma_i$, which holds for an ideal vapour, and which overestimates $L_i$ near the critical point. In an ideal gas $1/\nabla_\text{ad} = C_p/R$, where $C_p$ is the molar heat capacity of the mixture. Equation 1 of the paper has $\beta_i$ in place of $\gamma_i$. The two agree for an ideal vapour, because of the Clausius-Clapeyron relation. The tabulated saturation curve of real steam is steeper than that at high pressures (at 600 K, $\gamma = 7.8$ and $\beta = 4.2$), so AGNI uses the slope of its table. The mean gradient of the parcel between the two cells replaces $\nabla_\text{ad}$ in the stability criterion and in the equations of mixing-length theory.
 
 A rising parcel also carries more vapour than its surroundings. This multiplies the convective heat flux by
 ```math
-f = 1 + \frac{x_v \, \beta \, \gamma}{x_d} \nabla_\text{ad}
+f = 1 + \frac{Q}{x_d} \nabla_\text{ad}
 ```
 averaged over the path of the parcel, where the unsaturated part counts as $f = 1$. The factor diverges for pure steam, so it is limited to 1000. In mixtures this has a small effect on the temperatures, because the flux is very sensitive to $\nabla_T - \nabla_\text{moist}$. In a column of pure steam the limit changes the result (by 21 W m$^{-2}$ in a test at 400 K and 3 bar), and the solver does not always converge. The convective velocity depends on the temperatures alone. It does not include the effect of the vapour on the density of the parcel, which stabilises atmospheres that are rich in H$_2$.
 
-The parcel contains the H$_2$O that reaches its cell from below, before rainout and before rain evaporates into the cell, limited by saturation at the temperature of each cell on the way (if `coldtrap = true`). Without condensation, for example above the critical point of water at 647 K, the scheme is identical to the dry one.
+The parcel contains the vapour that reaches its cell from below, before rainout and before rain evaporates into the cell, limited by saturation at the temperature of each cell on the way (if `coldtrap = true`). Without condensation, for example of water above its critical point at 647 K, the scheme is identical to the dry one.
 
 This option needs `rainout = true`, `demixing = false`, and the Schwarzschild criterion. It must not be used with `latent_heat = true`, which describes the same heat in a different way (see [Phase change in the atmosphere](@ref)).
 

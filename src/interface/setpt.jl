@@ -81,7 +81,7 @@ module setpt
 
     Available commands:
     - `"dry"`: set to dry adiabat from surface
-    - `"moist"`: set to the path of a parcel that rises from the surface, with condensation of H2O
+    - `"moist"`: set to the path of a parcel that rises from the surface, with condensation
     - `"iso"` + value: set isothermal profile at specified temperature
     - `"str"` + value: apply isothermal stratosphere above tropopause
     - `"loglin"` + value: log-linear profile from surface to top temperature
@@ -546,12 +546,12 @@ module setpt
     end
 
     """
-    **Set T(p) to the path of a rising parcel, with condensation of H2O.**
+    **Set T(p) to the path of a rising parcel, with condensation.**
 
     The parcel starts in the lowest cell, at the temperature of the dry adiabat. It follows the
-    dry gradient until its H2O condenses, and then the moist gradient (see `moist.lift_parcel`).
+    dry gradient until a gas condenses, and then the moist gradient (see `moist.lift_parcel`).
     The profile is nearly neutral to moist convection, so it is a good initial guess for a
-    solver when `mlt_moist=true`. This is the dry adiabat if H2O is not one of the condensates.
+    solver when `mlt_moist=true`. This is the dry adiabat if there are no condensates.
 
     Arguments:
     - `atmos::Atmos_t`      atmosphere struct instance to modify.
@@ -560,30 +560,40 @@ module setpt
     - `Bool`                success status.
     """
     function moist_adiabat!(atmos::atmosphere.Atmos_t)::Bool
-        # Sets the lowest cell, and is the result when no H2O condenses
+        # Sets the lowest cell, and is the result when nothing condenses
         setpt.dry_adiabat!(atmos) || return false
-        ("H2O" in atmos.condensates) || return true
+        isempty(atmos.condensates) && return true
 
         # Work variables
-        h2o = atmos.gas_dat["H2O"]
-        x_bot::Float64 = atmos.gas_vmr["H2O"][end]
-        pure::Bool = all(atmos.gas_vmr[g][end] <= 0.0 for g in atmos.gas_names if g != "H2O")
-        x_vap::Float64 = 0.0; x_i::Float64 = 0.0; c_mol::Float64 = 0.0; tmp_par::Float64 = 0.0
+        vaps = [atmos.gas_dat[c] for c in atmos.condensates]
+        x_bot::Vector{Float64} = [atmos.gas_vmr[c][end] for c in atmos.condensates]
+        pure::Bool = all(atmos.gas_vmr[g][end] <= 0.0
+                            for g in atmos.gas_names if !(g in atmos.condensates))
+        n::Int64 = length(vaps)
+        x_i = zeros(Float64, n); x_vap = zeros(Float64, n); c_vap = zeros(Float64, n)
+        c_mol::Float64 = 0.0; tmp_par::Float64 = 0.0
 
         for i in range(start=atmos.nlev_c, stop=2, step=-1)
 
-            # Molar heat capacity [J mol-1 K-1] of the parcel, which has rained out down to
-            #    saturation. The cell may hold another amount of H2O.
-            c_mol = species.get_Cp(h2o, atmos.tmp[i]) * h2o.mmw
-            if !pure
-                atmosphere.calc_single_cpkc!(atmos, i)
-                x_vap = min(x_bot, species.get_Psat(h2o, atmos.tmp[i]) / atmos.p[i])
-                x_i   = atmos.gas_vmr["H2O"][i]
-                c_mol = ((1-x_vap) * atmos.layer_μ[i] * atmos.layer_cp[i] +
-                         (x_vap-x_i) * c_mol) / (1-x_i)
+            # Condensing gases in the cell and in the parcel, which has rained out down to
+            #    saturation, with their molar heat capacities [J mol-1 K-1]
+            for (j, c) in enumerate(atmos.condensates)
+                x_i[j]   = atmos.gas_vmr[c][i]
+                x_vap[j] = min(x_bot[j], species.get_Psat(vaps[j], atmos.tmp[i]) / atmos.p[i])
+                c_vap[j] = species.get_Cp(vaps[j], atmos.tmp[i]) * vaps[j].mmw
             end
 
-            tmp_par, _ = lift_parcel(h2o, pure, x_bot, phys.R_gas/c_mol,
+            # Molar heat capacity of the parcel. The other gases have that of the cell.
+            if pure
+                c_mol = sum(@. c_vap * (x_vap / $sum(x_vap)))
+            else
+                atmosphere.calc_single_cpkc!(atmos, i)
+                c_mol = (1-sum(x_vap)) * atmos.layer_μ[i] * atmos.layer_cp[i]
+                c_mol += sum(@. ((x_vap-x_i) - (x_vap*$sum(x_i) - x_i*$sum(x_vap))) * c_vap)
+                c_mol /= 1-sum(x_i)
+            end
+
+            tmp_par, _ = lift_parcel(vaps, pure, x_bot, phys.R_gas/c_mol,
                                         atmos.tmp[i], atmos.p[i], atmos.p[i-1])
             atmos.tmp[i-1] = max(tmp_par, atmos.tmp_floor)
         end

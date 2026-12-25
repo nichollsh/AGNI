@@ -343,7 +343,7 @@ module atmosphere
         # Convection
         mlt_asymptotic::Bool                # INPUT: Mixing length scales asymptotically, but ~0 near ground
         mlt_criterion::Char                 # INPUT: Stability criterion. Options: (s)chwarzschild, (l)edoux
-        mlt_moist::Bool                     # INPUT: Rising parcels release the heat of condensation of H2O
+        mlt_moist::Bool                     # INPUT: Rising parcels release the heat of condensation
         Kzz_pbreak::Float64                 # INPUT: Kzz break point pressure [Pa]
         Kzz_kbreak::Float64                 # INPUT: Kzz break point diffusion [m2 s-1]
         Kzz_floor::Float64                  # INPUT: Minimum Kzz value used for filling [m2 s-1]
@@ -691,7 +691,7 @@ module atmosphere
     - `Kzz_type::Int64`                 parametrisation of Kzz. Options: 1 (constant), 2 (MLT wl), 3 (MLT Fc)
     - `mlt_asymptotic::Bool`            mixing length scales asymptotically, but ~0 near ground
     - `mlt_criterion::Char`             MLT stability criterion. Options: (s)chwarzschild, (l)edoux.
-    - `mlt_moist::Bool`                 MLT includes the heat of condensation of H2O. Needs rainout.
+    - `mlt_moist::Bool`                 MLT includes the heat of condensation of all condensates. Needs rainout.
     - `tmp_magma::Float64`              mantle temperature [K] for sol_type==2.
     - `skin_d::Float64`                 skin thickness [m].
     - `skin_k::Float64`                 skin thermal conductivity [W m-1 K-1].
@@ -1507,9 +1507,8 @@ module atmosphere
             @debug "    "*join(forced_dry,", ")
         end
 
-        if atmos.mlt_moist && (atmos.condensates != ["H2O"])
-            @warn "Moist convection includes the latent heat of H2O only"
-            @warn "    Condensates: "*join(atmos.condensates,", ")
+        if atmos.mlt_moist && isempty(atmos.condensates)
+            @warn "Moist convection has no effect without condensates"
         end
 
         # Validate condensate names

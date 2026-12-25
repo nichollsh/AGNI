@@ -26,7 +26,7 @@ module convect
     calculate Kzz directly.
 
     Convection is dry unless `atmos.mlt_moist=true`. A parcel that rises from the cell below
-    an edge then releases the heat of condensation of H2O (see `moist.lift_parcel`). Its
+    an edge then releases the heat of condensation (see `moist.lift_parcel`). Its
     gradient replaces `∇_ad`, and the flux includes the heat of the vapour that it carries.
     The parcel starts with the H2O which reaches its cell from below: the mixing ratio before
     rainout and re-evaporation, limited by saturation at the present temperature.
@@ -85,8 +85,10 @@ module convect
 
         # Moist convection
         f_moist::Float64 = 1.0; tmp_par::Float64 = 0.0; x_sat::Float64 = 0.0
-        moist::Bool = atmos.mlt_moist && ("H2O" in atmos.condensates)
-        x_trap::Float64 = moist ? atmos.gas_cvmr["H2O"][end] : 0.0 # cold trap, from below
+        moist::Bool = atmos.mlt_moist && !isempty(atmos.condensates)
+        vaps = [atmos.gas_dat[c] for c in atmos.condensates]
+        x_trap = [atmos.gas_cvmr[c][end] for c in atmos.condensates] # cold trap, from below
+        x_vap = zeros(Float64, length(vaps))
 
         # Loop from bottom upwards (over cell-edges)
         for i in range(start=atmos.nlev_l-1, step=-1, stop=2)
@@ -126,12 +128,16 @@ module convect
             # Moist convective lapse rate, for a parcel which rises from the cell below
             f_moist = 1.0
             if moist
-                x_sat  = get_Psat(atmos.gas_dat["H2O"], atmos.tmp[i]) / atmos.p[i]
-                x_trap = atmos.coldtrap ? min(x_trap, x_sat) : x_sat
-                tmp_par, f_moist = lift_parcel(atmos.gas_dat["H2O"],
+                for (j, c) in enumerate(atmos.condensates)
+                    x_sat     = get_Psat(vaps[j], atmos.tmp[i]) / atmos.p[i]
+                    x_trap[j] = atmos.coldtrap ? min(x_trap[j], x_sat) : x_sat
+                    x_vap[j]  = min(atmos.gas_cvmr[c][i], x_trap[j])
+                end
+                tmp_par, f_moist = lift_parcel(vaps,
                                                 all(atmos.gas_cvmr[g][i] <= 0.0
-                                                    for g in atmos.gas_names if g != "H2O"),
-                                                min(atmos.gas_cvmr["H2O"][i], x_trap), ∇_ad,
+                                                    for g in atmos.gas_names
+                                                    if !(g in atmos.condensates)),
+                                                x_vap, ∇_ad,
                                                 atmos.tmp[i], atmos.p[i], atmos.p[i-1])
                 # f=1 if nothing condensed. Keep ∇_ad then, without the round-off of log(exp(∇))
                 if f_moist > 1.0
