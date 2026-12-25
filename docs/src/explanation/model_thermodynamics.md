@@ -79,11 +79,11 @@ Antoine coefficients are less readily available for refractory condensate specie
 
 ### Saturation of CO$_2$, NH$_3$, SO$_2$, CH$_4$, O$_2$ and H$_2$S
 
-For these gases AGNI replaces the curve in the data files when it loads them, because an integral with an ideal vapour is wrong by up to a factor of 4 near the critical point, and because the curve over ice needs the heat of sublimation. Over liquid it uses the ancillary equations of CoolProp [bell_coolprop_2014](@citep),
+For these gases AGNI replaces the curve in the data files when it loads them, because the curves in the files are wrong by up to a factor of 4 near the critical point, and because the curve over ice needs the heat of sublimation. Over liquid it uses the ancillary equations of CoolProp [bell_coolprop_2014](@citep),
 ```math
 \ln\!\left(\frac{p^\text{sat}}{p_\text{crit}}\right) = \frac{T_\text{crit}}{T} \sum_i n_i \left(1 - \frac{T}{T_\text{crit}}\right)^{k_i}
 ```
-Over ice it uses polynomials in $1/T$ [fray_sublimation_2009](@citep), shifted so that the 2 curves meet at the triple point. The slope changes there, because ice also needs the heat of melting.
+Over ice it uses the fits $\ln(p^\text{sat}/\text{bar}) = \sum_i A_i \, T^{-i}$ of [fray_sublimation_2009](@citet), multiplied by a constant factor so that the 2 curves meet at the triple point. The slope changes there, because ice also needs the heat of melting.
 
 ### Saturation of S$_2$
 
@@ -103,7 +103,7 @@ The latent heat $L(T)$ is the enthalpy difference between the vapour and condens
 
 AGNI implements temperature-dependent $L(T)$ via tabulated empirical reference data. Sources are:
 - Water: [IAPWS95](@citep) and [feistel_ice_2006](@citep) (below the triple point)
-- CO$_2$, NH$_3$, SO$_2$, CH$_4$, O$_2$ and H$_2$S: fits to the equations of state that give the saturation curve over liquid. Over ice, $L$ follows from the slope of the ice curve with the volume of the real vapour.
+- CO$_2$, NH$_3$, SO$_2$, CH$_4$, O$_2$ and H$_2$S: fits to the equations of state that give the saturation curve over liquid. Over ice, $L$ follows from the slope of the ice curve (Clapeyron equation), with a correction for the volume of the real vapour that is proportional to its pressure.
 - Other species: [coker_thermo_2007](@citep)
 
 For gases not covered by these data, $L = 0$ is assumed (i.e. their phase changes release no heat). Data are interpolated at runtime.

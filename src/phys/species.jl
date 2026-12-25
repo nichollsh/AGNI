@@ -43,12 +43,12 @@ module species
         "NH3" => (405.56, 113.65, 195.495,
             [(-7.2257, 1.0), (1.4263, 1.5), (-0.59642, 2.0), (-2.798, 3.6),
              (-3.7869, 15.5)],
-            [[15.0, 15.96, -3537.0, -33100.0, 1742000.0, -29950000.0]],
+            [[50.0, 15.96, -3537.0, -33100.0, 1742000.0, -29950000.0]],     # wrong slope in colder ice
             [(23.871, 0.36), (16.305, 0.7), (-11.53, 1.6), (14.037, 6.0)]),
         "SO2" => (430.64, 78.866, 197.7,
             [(-7.303, 1.0), (1.9794, 1.5), (-2.078, 2.2), (-3.5446, 4.7),
              (0.51776, 6.0)],
-            [[15.0, 15.6, -3508.0, -94010.0, 4152000.0, -69460000.0]],
+            [[55.0, 15.6, -3508.0, -94010.0, 4152000.0, -69460000.0]],      # wrong slope in colder ice
             [(51.469, 0.45), (-14.077, 0.6), (-3.471, 1.6), (18.272, 6.0)]),
         "CH4" => (190.564, 45.992, 90.6941,
             [(-0.365117512, 0.935), (-7.477611036, 1.03), (2.82187858, 1.204),
@@ -411,7 +411,7 @@ module species
             # The data of these gases are up to 4 times wrong, and have no heat of melting over ice
             if haskey(SAT_FITS, formula) && !gas.no_sat
                 gas.T_crit, _, gas.T_trip = SAT_FITS[formula]
-                gas.sat_T = [collect(0.5:0.1:gas.T_crit-0.05); gas.T_crit]
+                gas.sat_T = [0.5:0.1:gas.T_crit-0.05; gas.T_crit]
                 gas.sat_P = log10.(max.(_psat_two_phase.(formula, gas.sat_T), 1e-20))
                 gas.lat_T = copy(gas.sat_T)
                 gas.lat_H = _heat_two_phase.(formula, gas.lat_T) / gas.mmw
@@ -454,26 +454,26 @@ module species
     **Saturation pressure over liquid and over ice, continuous at the triple point.**
 
     Over liquid this is ln(p/p_crit) = T_crit/T * sum(n * (1-T/T_crit)^k), the ancillary equations of
-    CoolProp 8.1.0. They are within 0.05 % of the equations of state of Span & Wagner (1996, CO2),
+    CoolProp 8.1.0. They are within 0.06 % of the equations of state of Span & Wagner (1996, CO2),
     Gao et al. (2023, NH3), Gao et al. (2016, SO2), Setzmann & Wagner (1991, CH4), Schmidt & Wagner
     (1985, O2), and Lemmon & Span (2006, H2S). Over ice this is ln(p/bar) = A0 + A1/T + A2/T^2 + ...
     from Fray & Schmitt (2009). Each piece over ice is shifted to meet the curve above it.
 
     Arguments:
     - `formula::String`         a gas in `SAT_FITS`
-    - `t::Float64`              temperature [K]
+    - `t::Float64`              temperature [K], at most T_crit
 
     Returns:
     - `p::Float64`              saturation pressure [Pa], zero when colder than the data
     """
     function _psat_two_phase(formula::String, t::Float64)::Float64
-        t_crit, p_crit, t_top, liquid, ice, _ = SAT_FITS[formula]
+        t_crit, p_crit, t_trip, liquid, ice, _ = SAT_FITS[formula]
         p_liquid(x) = 1e5 * p_crit * exp(t_crit/x * sum(n * (1 - x/t_crit)^k for (n,k) in liquid))
-        if t >= t_top
+        if t >= t_trip
             return p_liquid(t)
         end
 
-        p_top = p_liquid(t_top)
+        t_top, p_top = t_trip, p_liquid(t_trip)
         for (t_min, a...) in reverse(ice)
             ln_ice(x) = evalpoly(1/x, a)
             if t >= t_min
@@ -489,13 +489,13 @@ module species
     **Heat of evaporation or sublimation that belongs to `_psat_two_phase`.**
 
     Over liquid this is L = sum(h * (1-T/T_crit)^k), a fit to the equations of state of
-    `_psat_two_phase` within 0.3 %. Over ice it is the Clapeyron equation, L = R T^2 dln(p)/dT * dz.
+    `_psat_two_phase` within 0.3 % up to 0.99 T_crit. Over ice it is the Clapeyron equation, L = R T^2 dln(p)/dT * dz.
     Here dz is the volume change in units of RT/p, and 1-dz is proportional to p. Its value at the
     triple point follows from the curve over liquid.
 
     Arguments:
     - `formula::String`         a gas in `SAT_FITS`
-    - `t::Float64`              temperature [K]
+    - `t::Float64`              temperature [K], at most T_crit
 
     Returns:
     - `L::Float64`              heat [J mol-1], constant when colder than the data
@@ -510,12 +510,12 @@ module species
         dt = 0.01
         p(x) = _psat_two_phase(formula, x)
         slope = log(p(t_trip + dt) / p(t_trip)) / dt
-        c = 1 - L_liquid(t_trip + dt/2) / (R_gas * (t_trip + dt/2)^2 * slope)
+        one_minus_dz = 1 - L_liquid(t_trip + dt/2) / (R_gas * (t_trip + dt/2)^2 * slope)
 
         t = max(t, first(first(ice)), 1.0)
-        _, a... = last(filter(piece -> t >= first(piece), ice))
+        _, a... = ice[findlast(piece -> t >= first(piece), ice)]
         L_ideal = -R_gas * sum((i-1) * a[i] / t^(i-2) for i in 2:length(a))
-        return L_ideal * (1 - c * p(t) / p(t_trip))
+        return L_ideal * (1 - one_minus_dz * p(t) / p(t_trip))
     end
 
     """

@@ -46,7 +46,7 @@ module chemistry
         end
 
         # Calculate current and target dry VMRs
-        x_dry = 1.0 - x_con
+        x_dry = max(1.0 - x_con, 0.0)
         x_dry_old = 0.0
         for g in atmos.gas_names
             # skip condensing gases, since their VMR is set by saturation
