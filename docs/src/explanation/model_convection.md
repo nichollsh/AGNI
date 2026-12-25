@@ -94,7 +94,7 @@ AGNI measures this with the thermal expansion of saturated gas at constant press
 \quad \text{which for ideal gases is} \quad
 \delta = 1 - \sum_i x_i \gamma_i \frac{M_i - M_d}{M}
 ```
-where $M_i$, $M_d$ and $M$ are the molar masses of the vapours, of the gases that do not condense, and of the mixture. Convection stops where $\delta < 0$. AGNI takes $\delta$ from its own density function, so the rule holds for any mixture and for each equation of state. The effects of several vapours add up. For water in hydrogen at 300 K, convection stops at 0.8 % of the molecules (6.4 % of the mass). Water in N$_2$ or CO$_2$ is the lighter gas, and never stops convection.
+where $M_i$, $M_d$ and $M$ are the molar masses of the vapours, of the gases that do not condense, and of the mixture. Convection stops where $\delta < 0$. AGNI takes $\delta$ from its own density function, so the rule holds for any mixture and for each equation of state. The effects of several vapours add up. A vapour counts only if it condenses in the rising gas. In some mixtures it does not: the heat of a second vapour keeps the gas so warm that the first one would evaporate, for example ammonia next to sulfur dioxide in nitrogen. For water in hydrogen at 300 K, convection stops at 0.8 % of the molecules (6.4 % of the mass). Water in N$_2$ or CO$_2$ is the lighter gas, and never stops convection.
 
 This rule is off by default. The parameter `physics.convection_kstop` switches it on, and it sets the coefficient $K$ of the weak mixing that is left in a layer without convection. Such a layer carries the heat flux
 ```math
