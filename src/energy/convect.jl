@@ -13,7 +13,7 @@ module convect
     import ..phys
     import ..density: calc_rho_mix
     import ..moist: lift_parcel, stopped_flux, expansion, rain_out
-    import ..species: get_Psat
+    import ..species: get_Psat, EOS_IDEAL
 
     # Constants
     const CONVECT_MIN_PRESSURE::Float64   = 1e-9      # lowest pressure at which convection is allowed [bar]
@@ -196,7 +196,7 @@ module convect
 
                 # Characteristic velocity (from Brunt-Vasalla frequency of parcel)
                 #    If heavy vapour stops all heat transport, it must fade out towards that
-                δ = min(atmos.mlt_kstop > 0.0 ? δ : δ_min, 1.0)
+                δ = clamp(atmos.mlt_kstop > 0.0 ? δ : δ_min, 0.0, 1.0)
                 atmos.w_conv[i] = atmos.λ_conv[i] * sqrt(atmos.gl[i]/Hp * staby * δ)
 
                 # Convective flux
@@ -245,15 +245,18 @@ module convect
     end
 
     # Density of the gas in cell i as a function of the mole fractions `x` of `condensates`, of
-    #    temperature and of pressure. The gases in `dry` keep their proportions.
+    #    temperature and of pressure. The gases in `dry` keep their proportions. Below the first
+    #    temperature of a density table, the density varies with temperature like that of ideal gas.
     function _density(atmos::atmosphere.Atmos_t, dry::Vector{String}, i::Int64)::Function
         gases = [atmos.gas_dat[g] for g in vcat(atmos.condensates, dry)]
         mmws  = [g.mmw for g in gases]
         parts = [atmos.gas_cvmr[g][i] for g in dry]
         parts ./= max(sum(parts), 1e-99)
+        t_min = maximum(isequal(g.eos, EOS_IDEAL) ? 0.0 : first(g.eos_T) for g in gases)
         return function (x, t, p)
             vmr = vcat(x, (1.0 - sum(x)) .* parts)
-            return calc_rho_mix(gases, vmr, t, p, sum(vmr .* mmws))
+            t_in = max(t, t_min)
+            return calc_rho_mix(gases, vmr, t_in, p, sum(vmr .* mmws)) * t_in/t
         end
     end
 
