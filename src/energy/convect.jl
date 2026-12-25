@@ -101,7 +101,6 @@ module convect
 
         # Layers without convection, because of heavy vapour
         δ::Float64 = 1.0; δ_min::Float64 = 1.0; stop::Float64 = 0.0
-        conv::Float64 = 0.0; mix::Float64 = 0.0
         atmos.num_heavy = 0
 
         # Loop from bottom upwards (over cell-edges)
@@ -143,7 +142,7 @@ module convect
             f_moist = 1.0
             if moist
                 ∇_dry = ∇_ad
-                lift, x_vap, dens = _parcel!(x_trap, atmos, vaps, dry, i, ∇_dry)
+                lift, x_vap, pure, dens = _parcel!(x_trap, atmos, vaps, dry, i, ∇_dry)
                 tmp_par, f_moist, δ, δ_min, stop = lift(0.0)
                 # Keep ∇_ad if nothing condensed, without the round-off of log(exp(∇))
                 if (f_moist > 1.0) || (stop > 0.0)
@@ -163,8 +162,8 @@ module convect
 
             # Saturated gas with heavy vapour that is less steep than the moist gradient
             if (δ_min < 0.0) && (staby < 0.0)
-                wet = [get_Psat(v, atmos.tmp[i-1]) < x*atmos.p[i-1] for (v, x) in zip(vaps, x_vap)]
-                atmos.num_heavy += any(wet) &&
+                wet = [get_Psat(v, atmos.tmp[i-1]) <= x*atmos.p[i-1]*(1 + 1e-9) for (v, x) in zip(vaps, x_vap)]
+                atmos.num_heavy += any(wet) && !(pure && all(wet)) &&
                             (expansion(vaps, wet, x_vap, dens, atmos.tmp[i-1], atmos.p[i-1]) < 0.0)
             end
 
@@ -230,22 +229,24 @@ module convect
 
     # Parcel that rises from cell i: its path as a function of `load` (see `moist.lift_parcel`), its
     #    mole fractions of `vaps`, and its density for such fractions. Updates the cold trap `x_trap`.
-    #    The gases that do not rain out share the rest, as in `chemistry.normalise_vmrs!`.
+    #    The gases that do not rain out share the rest, as in `chemistry.normalise_vmrs!`. If this
+    #    brings one above saturation, it condenses at the start of the path.
     function _parcel!(x_trap::Vector{Float64}, atmos::atmosphere.Atmos_t, vaps::Vector,
                         dry::Vector{String}, i::Int64, ∇_dry::Float64)
         x_sat = [get_Psat(v, atmos.tmp[i]) / atmos.p[i] for v in vaps]
         x_trap .= atmos.coldtrap ? min.(x_trap, x_sat) : x_sat
         x_old = [atmos.gas_cvmr[c][i] for c in atmos.condensates]
+        x_dry = sum(atmos.gas_cvmr[g][i] for g in dry; init=0.0)
         x_vap = min.(x_old, x_trap)
         rain  = x_vap .< x_old
         if any(rain) && !all(rain)
-            x_vap[.!rain] .*= (1.0 - sum(x_vap[rain])) / max(1.0 - sum(x_old[rain]), 1e-99)
+            x_vap[.!rain] .*= (1.0 - sum(x_vap[rain])) / max(x_dry + sum(x_old[.!rain]), 1e-99)
         end
-        pure = all(atmos.gas_cvmr[g][i] <= 0.0 for g in dry)
+        pure = x_dry <= 0.0
         rho = isfinite(atmos.mlt_kstop) ? _density(atmos, dry, i) : nothing
         lift(load) = lift_parcel(vaps, pure, x_vap, ∇_dry, atmos.tmp[i], atmos.p[i], atmos.p[i-1];
                                     rho=rho, load=load)
-        return lift, x_vap, rho
+        return lift, x_vap, pure, rho
     end
 
     # Density of the gas in cell i as a function of the mole fractions `x` of `condensates`, of
