@@ -49,6 +49,7 @@ module atmosphere
     const CFG_mlt_asymptotic::Bool      = true
     const CFG_mlt_criterion::Char       = 's'
     const CFG_mlt_moist::Bool           = false
+    const CFG_mlt_kstop::Float64        = Inf   # convection never stops
     const CFG_tmp_magma::Float64        = 3000.0
     const CFG_skin_d::Float64           = 0.05
     const CFG_skin_k::Float64           = 2.0
@@ -344,6 +345,8 @@ module atmosphere
         mlt_asymptotic::Bool                # INPUT: Mixing length scales asymptotically, but ~0 near ground
         mlt_criterion::Char                 # INPUT: Stability criterion. Options: (s)chwarzschild, (l)edoux
         mlt_moist::Bool                     # INPUT: Rising parcels release the heat of condensation
+        mlt_kstop::Float64                  # INPUT: Mixing where heavy vapour stops convection [m2 s-1]
+        num_heavy::Int64                    # OUT: Edges which heavy vapour could make unstable, see `convection!`
         Kzz_pbreak::Float64                 # INPUT: Kzz break point pressure [Pa]
         Kzz_kbreak::Float64                 # INPUT: Kzz break point diffusion [m2 s-1]
         Kzz_floor::Float64                  # INPUT: Minimum Kzz value used for filling [m2 s-1]
@@ -692,6 +695,7 @@ module atmosphere
     - `mlt_asymptotic::Bool`            mixing length scales asymptotically, but ~0 near ground
     - `mlt_criterion::Char`             MLT stability criterion. Options: (s)chwarzschild, (l)edoux.
     - `mlt_moist::Bool`                 MLT includes the heat of condensation of all condensates. Needs rainout.
+    - `mlt_kstop::Float64`              mixing coefficient where heavy vapour stops moist convection [m2 s-1]. Convection never stops if infinite.
     - `tmp_magma::Float64`              mantle temperature [K] for sol_type==2.
     - `skin_d::Float64`                 skin thickness [m].
     - `skin_k::Float64`                 skin thermal conductivity [W m-1 K-1].
@@ -766,6 +770,7 @@ module atmosphere
                     mlt_asymptotic::Bool =      CFG_mlt_asymptotic,
                     mlt_criterion::Char =       CFG_mlt_criterion,
                     mlt_moist::Bool =           CFG_mlt_moist,
+                    mlt_kstop::Float64 =        CFG_mlt_kstop,
 
                     tmp_magma::Float64 =        CFG_tmp_magma,
                     skin_d::Float64 =           CFG_skin_d,
@@ -1044,6 +1049,8 @@ module atmosphere
         atmos.mlt_asymptotic =  mlt_asymptotic
         atmos.mlt_criterion =   mlt_criterion
         atmos.mlt_moist =       mlt_moist
+        atmos.mlt_kstop =       mlt_kstop
+        atmos.num_heavy =       0
 
         atmos.surf_roughness = surf_roughness
         _check_range("Surface roughness", atmos.surf_roughness; min=SURF_ROUGHNESS_MIN) || return false
@@ -1063,6 +1070,11 @@ module atmosphere
         end
         if atmos.mlt_moist && (atmos.mlt_criterion == 'l' || demixing)
             @error "Moist convection requires `mlt_criterion='s'` and `demixing=false`"
+            return false
+        end
+        if !(atmos.mlt_kstop >= 0.0) || (isfinite(atmos.mlt_kstop) && !atmos.mlt_moist)
+            @error "`mlt_kstop` must be a positive number or zero, and it requires `mlt_moist=true`"
+            @error "    Got: $(atmos.mlt_kstop)"
             return false
         end
 

@@ -21,6 +21,7 @@ module energy
     import ..spectrum
     import ..species
     import ..moist
+    import ..density
 
     # Constants
     const MIN_SKIN_D::Float64             = 1e-6      # minimum skin depth for conductive flux calculation [m]

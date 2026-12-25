@@ -11,7 +11,8 @@ module convect
     # Local files
     import ..atmosphere
     import ..phys
-    import ..moist: lift_parcel
+    import ..density: calc_rho_mix
+    import ..moist: lift_parcel, stopped_flux
     import ..species: get_Psat
 
     # Constants
@@ -30,6 +31,11 @@ module convect
     gradient replaces `∇_ad`, and the flux includes the heat of the vapour that it carries.
     The parcel starts with the H2O which reaches its cell from below: the mixing ratio before
     rainout and re-evaporation, limited by saturation at the present temperature.
+
+    If `atmos.mlt_kstop` is set, convection also stops where saturated gas gets denser when it
+    warms, because its vapour is heavy (thermal expansion `δ < 0`). Mixing with the coefficient
+    `mlt_kstop` carries the heat there (see `moist.stopped_flux`), as part of `flux_cdry`. The
+    velocity of the convection above and below such a layer is multiplied by `δ^0.5`.
 
     Uses the mixing length formulation outlined by Joyce & Tayar (2023), which
     was also implemented in Lee et al. (2024), and also partially outlined in the review by
@@ -89,6 +95,12 @@ module convect
         vaps = [atmos.gas_dat[c] for c in atmos.condensates]
         x_trap = [atmos.gas_cvmr[c][end] for c in atmos.condensates] # cold trap, from below
         x_vap = zeros(Float64, length(vaps))
+        dry = [g for g in atmos.gas_names if !(g in atmos.condensates)]
+
+        # Layers without convection, because of heavy vapour
+        δ::Float64 = 1.0; δ_min::Float64 = 1.0
+        stops::Bool = moist && isfinite(atmos.mlt_kstop)
+        atmos.num_heavy = 0
 
         # Loop from bottom upwards (over cell-edges)
         for i in range(start=atmos.nlev_l-1, step=-1, stop=2)
@@ -133,12 +145,12 @@ module convect
                     x_trap[j] = atmos.coldtrap ? min(x_trap[j], x_sat) : x_sat
                     x_vap[j]  = min(atmos.gas_cvmr[c][i], x_trap[j])
                 end
-                tmp_par, f_moist = lift_parcel(vaps,
-                                                all(atmos.gas_cvmr[g][i] <= 0.0
-                                                    for g in atmos.gas_names
-                                                    if !(g in atmos.condensates)),
-                                                x_vap, ∇_ad,
-                                                atmos.tmp[i], atmos.p[i], atmos.p[i-1])
+                ∇_dry = ∇_ad
+                pure = all(atmos.gas_cvmr[g][i] <= 0.0 for g in dry)
+                rho_x = stops ? _density(atmos, dry, i) : nothing
+                lift(load) = lift_parcel(vaps, pure, x_vap, ∇_dry, atmos.tmp[i], atmos.p[i],
+                                            atmos.p[i-1]; rho=rho_x, load=load)
+                tmp_par, f_moist, δ, δ_min, _ = lift(0.0)
                 # f=1 if nothing condensed. Keep ∇_ad then, without the round-off of log(exp(∇))
                 if f_moist > 1.0
                     ∇_ad = log(atmos.tmp[i]/tmp_par) / log(atmos.p[i]/atmos.p[i-1])
@@ -155,10 +167,14 @@ module convect
                 staby = ∇_pr - ∇_ad - ∇_μ
             end
 
-            # Check instability
-            if staby > 0
+            # Heavy vapour in an edge that is less steep than the moist gradient
+            if (δ_min < 0.0) && (staby < 0.0)
+                atmos.num_heavy += any(get_Psat(vaps[j], atmos.tmp[i-1]) < x_vap[j]*atmos.p[i-1]
+                                        for j in eachindex(vaps))
+            end
 
-                atmos.mask_c[i] = true
+            # Check instability
+            if (staby > 0) && ((δ_min > 0.0) || (atmos.mlt_kstop > 0.0))
 
                 # Calculate the mixing length
                 if !atmos.mlt_asymptotic
@@ -170,8 +186,23 @@ module convect
                     atmos.λ_conv[i] = phys.k_vk * hgt / (1 + phys.k_vk * hgt/(phys.αMLT*Hp))
                 end
 
+                # Heavy vapour stops convection on a part of the way, which mixing has to cross
+                if δ_min < 0.0
+                    atmos.flux_cdry[i] = stopped_flux(lift, atmos.tmp[i-1],
+                                            log(atmos.p[i]/atmos.p[i-1]),
+                                            0.5*rho*c_p*atmos.tmpl[i] * sqrt(atmos.gl[i]/Hp) *
+                                                atmos.λ_conv[i]^2/Hp,
+                                            atmos.mlt_kstop*atmos.gl[i],
+                                            atmos.mlt_kstop*atmos.gl[i]*rho*f_moist*staby/∇_dry)
+                    atmos.Kzz[i] = atmos.mlt_kstop
+                    continue
+                end
+                atmos.mask_c[i] = true
+
                 # Characteristic velocity (from Brunt-Vasalla frequency of parcel)
-                atmos.w_conv[i] = atmos.λ_conv[i] * sqrt(atmos.gl[i]/Hp * staby)
+                #    If heavy vapour stops all heat transport, it must fade out towards that
+                δ = min(atmos.mlt_kstop > 0.0 ? δ : δ_min, 1.0)
+                atmos.w_conv[i] = atmos.λ_conv[i] * sqrt(atmos.gl[i]/Hp * staby * δ)
 
                 # Convective flux
                 atmos.flux_cdry[i] = 0.5*rho*c_p*f_moist*atmos.w_conv[i] * atmos.tmpl[i] * (atmos.λ_conv[i]/Hp) * staby
@@ -200,6 +231,19 @@ module convect
 
         return true
     end # end of mlt
+
+    # Density of the gas in cell i as a function of the mole fractions `x` of `condensates`, of
+    #    temperature and of pressure. The gases in `dry` keep their proportions.
+    function _density(atmos::atmosphere.Atmos_t, dry::Vector{String}, i::Int64)::Function
+        gases = [atmos.gas_dat[g] for g in vcat(atmos.condensates, dry)]
+        mmws  = [g.mmw for g in gases]
+        parts = [atmos.gas_cvmr[g][i] for g in dry]
+        parts ./= max(sum(parts), 1e-99)
+        return function (x, t, p)
+            vmr = vcat(x, (1.0 - sum(x)) .* parts)
+            return calc_rho_mix(gases, vmr, t, p, sum(vmr .* mmws))
+        end
+    end
 
     """
     **Fill Kzz values for remaining regions of profile.**

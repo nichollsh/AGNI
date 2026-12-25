@@ -1291,6 +1291,10 @@ module solve_energy
         # ----------------------------------------------------------
         # Print info
         # ----------------------------------------------------------
+        if atmos.num_heavy > 0
+            @warn "Saturated gas with heavy vapour is less steep than the moist gradient"
+            @warn "    at $(atmos.num_heavy) edges. It is treated as stable."
+        end
         loss = maximum(atmos.flux_tot) - minimum(atmos.flux_tot)
         loss_pct = 100.0*loss/maximum(abs.(atmos.flux_tot))
         if sol_type == 4

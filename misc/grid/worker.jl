@@ -568,6 +568,7 @@ function init_atmos(OUT_DIR::String, IO_DIR::String)
                                     surface_material=cfg["planet"]["surface_material"],
                                     mlt_criterion=only(cfg["physics"]["convection_crit"][1]),
                                     mlt_moist=get(cfg["physics"], "convection_moist", false),
+                                    mlt_kstop=Float64(get(cfg["physics"], "convection_kstop", Inf)),
                             )
 
     # AGNI struct, allocate

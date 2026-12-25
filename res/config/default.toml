@@ -83,6 +83,7 @@ title = "Default"                       # Name for this configuration file
     convection_crit = "s"                       # Stability criterion for convection. Options: (s)chwarzschild or (l)edoux.
     convection      = true                      # Include heat transport by convection
     convection_moist = false                    # Include heat of condensation in rising parcels (optional)
+    # convection_kstop = 0.0                    # Mixing where heavy vapour stops moist convection [m2 s-1] (optional, default: never stops)
 
     [physics.deep_heating]
         Pmid            = 1.0              # Center of Gaussian heating profile [bar]
