@@ -15,7 +15,8 @@ module moist
     const SLOPE_DT::Float64    = 1.0     # half-width for the slope of the saturation curve [K]
     const FLUX_FAC_MAX::Float64 = 1.0e3  # largest flux factor; it diverges in a pure vapour
     const LIFT_STEPS::Int64    = 8       # RK4 steps along the saturated part of a path
-    const ROOT_ITERS::Int64    = 60      # largest number of iterations to find a root or a level
+    const LCL_ITERS::Int64     = 60      # bisections to find the first condensation level
+    const ROOT_ITERS::Int64    = 80      # largest number of iterations to find a root
     const LAYER_DLNT::Float64  = 0.02    # step in ln(T) through a layer without convection
     const LAYER_δ_MIN::Float64 = 1.0e-7  # thermal expansion that counts as zero
     const FADE_DT_S2::Float64  = 10.0    # range in which S2 loses its effect on δ [K]
@@ -163,8 +164,8 @@ module moist
         ln_rho(dt) = log(rho(_mole_fractions(vaps, wet, x_vap, t, p; dt=dt), t + dt, p))
 
         # Warmer gas than that in which the vapours reach the total pressure would boil
-        x_0::Float64 = x_wet(0.0); x_up::Float64 = x_wet(SLOPE_DT)
-        dt_up::Float64 = x_up > 1.0 ? SLOPE_DT * max(log(1.0/x_0), 0.0) / log(x_up/x_0) : SLOPE_DT
+        x_0::Float64 = min(x_wet(0.0), 1.0); x_up::Float64 = x_wet(SLOPE_DT)
+        dt_up::Float64 = x_up > 1.0 ? SLOPE_DT * log(1.0/x_0) / log(x_up/x_0) : SLOPE_DT
         δ::Float64 = (ln_rho(-SLOPE_DT) - ln_rho(dt_up)) / log((t + dt_up)/(t - SLOPE_DT))
         isfinite(δ) || error("Thermal expansion is not finite at $t K and $p Pa")
         return δ
@@ -443,25 +444,26 @@ module moist
         return exp(_root(excess, q, q + step, 1e-10))
     end
 
-    # Root of a function between a and b, where it has opposite signs (Illinois algorithm). It lies
-    #    within `tol` of the result.
+    # Root of a function between a and b, where it has opposite signs (Illinois algorithm, and
+    #    bisection in every second step, as the function can jump). It lies within `tol` of the
+    #    result, at which the function is not positive.
     function _root(fun::Function, a::Float64, b::Float64, tol::Float64)::Float64
         f_a::Float64 = fun(a); f_b::Float64 = fun(b)
-        for _ in 1:ROOT_ITERS
+        for k in 1:ROOT_ITERS
             ((f_b == 0.0) || (abs(a - b) < tol)) && break
-            c = b + (a - b) * f_b / (f_b - f_a)
+            c = iseven(k) ? (a + b)/2 : b + (a - b) * f_b / (f_b - f_a)
             abs(c - b) < tol/2 && (c = b + copysign(tol/2, a - b))
             f_c = fun(c)
             (f_c > 0.0) == (f_b > 0.0) ? (f_a /= 2) : ((a, f_a) = (b, f_b))
             b, f_b = c, f_c
         end
-        return b
+        return f_b <= 0.0 ? b : a
     end
 
     # First place between s_lo and s_hi where a condition holds, by bisection
     function _first(cond::Function, s_lo::Float64, s_hi::Float64)::Float64
         cond(s_lo) && return s_lo
-        for _ in 1:ROOT_ITERS
+        for _ in 1:LCL_ITERS
             s_mid = 0.5 * (s_lo + s_hi)
             cond(s_mid) ? (s_hi = s_mid) : (s_lo = s_mid)
         end
