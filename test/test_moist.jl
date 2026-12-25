@@ -879,6 +879,24 @@ end
         @test isapprox(lift(1e3)[1], lift(10.0)[1]; atol=0.01) && (lift(1e3)[1] < lift(0.0)[1] - 0.05)
     end
 
+    # Above the melting point the curve is less steep, so that a layer without convection can end
+    #    there, just before the gas gets heavy again. The parcel then stays warmer.
+    @testset "layer_ends_above_the_melting_point" begin
+        gases = _moist_column(Dict("CO2"=>0.1, "H2"=>0.9), 300.0, 1.0; nlev=16, condensates=["CO2"]).gas_dat
+        v = [gases["CO2"]]; rho = _rho_ideal(v, gases["H2"].mmw); t0 = 230.0
+        δ(t, p) = AGNI.moist.expansion(v, [true], [species.get_Psat(v[1], t)/p], rho, t, p)
+        lo, hi = 1e6, 1e10      # pressure at which δ=0.015 at 218 K
+        for _ in 1:60
+            mid = sqrt(lo*hi)
+            δ(218.0, mid) > 0.015 ? (hi = mid) : (lo = mid)
+        end
+        @test (δ(222.0, hi) < 0.0) && (δ(216.0, hi) < -0.1)
+        x0 = [species.get_Psat(v[1], t0)/hi]; load = 20*rho(x0, t0, hi)
+        t1, _, _, _, stop = lift_parcel(v, false, x0, 0.28, t0, hi, hi*exp(-0.04); rho=rho, load=load)
+        t_ref, len, _ = _fine_path(v, x0, rho, 0.28, t0, hi, hi*exp(-0.04), load; n=8000)
+        @test (217.0 < t_ref < 219.0) && isapprox(t1, t_ref; atol=0.1) && isapprox(stop*0.04, len[2]; atol=2e-4)
+    end
+
     # With very weak mixing, the layer without convection is thinner than the round-off of the path
     @testset "very_weak_mixing" begin
         gases = _moist_column(Dict("SO2"=>0.2, "NH3"=>0.4, "H2O"=>0.1, "N2"=>0.2, "H2"=>0.1), 300.0, 1.0; nlev=16,
