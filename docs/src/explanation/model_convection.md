@@ -117,8 +117,9 @@ where $H$ is the pressure scale height and $f$ is the factor of the section abov
 
 The published values of $K$ come from three-dimensional simulations and differ by more than a factor of 100. For water in the hydrogen atmosphere of K2-18 b, they are 0.1 to 10 m$^2$ s$^{-1}$ [leconte_3d_2024](@citep). Two studies show $K$ in figures only. The median that we read in the layers is 0.02 and 0.05 m$^2$ s$^{-1}$ for methane in Uranus and Neptune (Figure 8 of [clement_storms_2024](@citet)). For water in a sub-Neptune, it is 0.02, 0.1 and 0.0001 m$^2$ s$^{-1}$ with three different initial profiles, in runs that are not yet in a steady state (Figures 6, 8 and 10 of [habib_moist_2025](@citet)). All these layers lie between 0.15 and 1.6 bar. Mixing has to lift the heavy gas, and the power for this grows in proportion to $\rho K$. With the same heat flux, the convection below the layer can therefore sustain only a smaller $K$ in a dense steam atmosphere.
 
-AGNI treats three cases in a special way:
+AGNI treats four cases in a special way:
 - The saturation curve of S$_2$ is numerical from 1263 K to its critical point at 1313 K. Its effect on $\delta$ fades out between 1252 K and 1262 K, so that sulfur vapour does not stop convection above that.
+- The density tables of H$_2$ and H$_2$O begin at 101 K, and AGNI reads them with a constant density below. In colder gas, $\delta$ takes the density change of an ideal gas instead.
 - Saturated gas with $\delta < 0$ that is *less* steep than $\nabla_\text{moist}$ is treated as stable. The solver prints a warning with the number of such edges.
 - Layers without convection do not count as convective regions in the output, but `flux_cdry` includes the heat that is mixed through them. The array `mask_stop` marks their edges, and $K_{zz}$ equals $K$ there, or `Kzz_floor` if that is larger.
 
