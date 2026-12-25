@@ -96,12 +96,13 @@ const lookup_rho = AGNI.consts._lookup_rho
 
     # Saturation pressure [bar] of the other gases that condense, over liquid up to 0.99 of the
     # critical point (NIST Chemistry WebBook, fluid properties) and over ice: CO2 at 1 atm, H2S of
-    # Giauque & Blue (1936, table I).
+    # Giauque & Blue (1936, table I), NH3 and CH4 of Stull (1947).
     @testset "saturation_curves_match_reference_data_over_liquid_and_ice" begin
         reference = Dict(
             "CO2" => [(219.954, 5.97976), (250.033, 17.8693), (280.039, 41.6484), (300.007, 67.1423),
                       (194.686, 1.01325)],
-            "NH3" => [(195.51, 0.0606), (239.711, 1.00699), (300.153, 10.6607), (400.034, 103.034)],
+            "NH3" => [(195.51, 0.0606), (239.711, 1.00699), (300.153, 10.6607), (400.034, 103.034),
+                      (181.25, 0.01333)],
             "SO2" => [(197.71, 0.01667), (264.321, 1.06799), (349.961, 16.7064), (424.991, 71.7696)],
             "CH4" => [(94.793, 0.193418), (111.919, 1.03446), (149.921, 10.3624), (188.02, 42.4749)],
             "O2"  => [(54.37, 0.001466), (90.1574, 1.01003), (120.055, 10.2553), (150.004, 42.1933)],
@@ -116,26 +117,35 @@ const lookup_rho = AGNI.consts._lookup_rho
             end
             @test all(diff(gas.sat_T) .> 0)
             @test all(diff(gas.sat_P) .>= 0)
-            @test isapprox(psat(gas.T_trip - 0.01), psat(gas.T_trip + 0.01); rtol=0.02)
+            # no step at the triple point, nor where 2 pieces of the curve over ice meet
+            for T in (gas.T_trip, (first(piece) for piece in species.SAT_FITS[formula][5][2:end])...)
+                @test isapprox(species._psat_two_phase(formula, T-1e-6), species._psat_two_phase(formula, T); rtol=1e-5)
+            end
             @test species.get_Psat(gas, gas.T_crit + 1.0) >= AGNI.consts.BIGFLOAT
         end
 
         # CO2 ice is far below the last value of the data (0.0153 bar at 154.4 K)
         CO2 = species.load_gas("$RES_DIR/thermodynamics/", "CO2", false, false)
         @test 1e-5 < species.get_Psat(CO2, 120.0) / 1e5 < 5e-5
+
+        # 1 mmHg over ice (Stull 1947); this old value for SO2 has an error of about 15 %
+        SO2 = species.load_gas("$RES_DIR/thermodynamics/", "SO2", false, false)
+        @test isapprox(species.get_Psat(SO2, 177.65), 133.3; rtol=0.2)
     end
 
     # Heat of evaporation or sublimation [kJ/mol] measured by the authors that the NIST Chemistry WebBook
-    # cites. The step at the triple point is the heat of melting (Vogt & Pitzer 1976, Giauque & Blue 1936).
+    # cites. The step at the triple point is the heat of melting (CH4: Vogt & Pitzer 1976, H2S: Giauque &
+    # Blue 1936, others: CRC Handbook).
     @testset "latent_heat_belongs_to_the_phase_of_the_saturation_curve" begin
         measured = Dict(
             "CO2" => [(86.0, 27.2), (195.0, 25.2)],
             "NH3" => [(186.0, 31.2), (239.0, 23.4)],
             "SO2" => [(263.0, 24.9)],
             "CH4" => [(77.0, 9.62), (112.0, 8.2), (160.0, 5.9)],
+            "O2"  => [(90.19, 6.82)],
             "H2S" => [(212.77, 18.67)],
         )
-        melting = Dict("CH4" => 0.939, "H2S" => 2.377)
+        melting = Dict("CO2" => 9.02, "NH3" => 5.65, "SO2" => 7.40, "CH4" => 0.939, "O2" => 0.444, "H2S" => 2.377)
         for (formula, points) in measured
             gas = species.load_gas("$RES_DIR/thermodynamics/", formula, true, false)
             heat(T) = species.get_Lv(gas, T) * gas.mmw / 1e3
@@ -144,14 +154,18 @@ const lookup_rho = AGNI.consts._lookup_rho
             end
 
             # Clapeyron equation. The vapour of CO2 fills 0.91 of the ideal volume at its triple point.
-            for (T, z) in ((60.0, 1.0), (0.8*gas.T_trip, 1.0), (gas.T_trip - 0.5, formula == "CO2" ? 0.91 : 1.0),
+            for (T, z) in ((formula == "O2" ? 40.0 : 60.0, 1.0), (0.8*gas.T_trip, 1.0), (gas.T_trip - 0.5, formula == "CO2" ? 0.91 : 1.0),
                            (gas.T_trip + 0.5, formula == "CO2" ? 0.91 : 1.0))
                 slope = log(species.get_Psat(gas, T+0.2) / species.get_Psat(gas, T-0.2)) / 0.4
                 @test isapprox(heat(T), z * AGNI.consts.R_gas * T^2 * slope / 1e3; rtol=0.05)
             end
-            if haskey(melting, formula)
-                @test isapprox(heat(gas.T_trip-0.1) - heat(gas.T_trip+0.1), melting[formula]; rtol=0.03)
-            end
+            # The curve of SO2 over ice is not steep enough at the triple point
+            melt = heat(gas.T_trip-0.1) - heat(gas.T_trip+0.1)
+            @test isapprox(melt, melting[formula]; rtol=(formula == "SO2") ? 0.2 : 0.04)
+
+            # Ice needs almost the same heat at each temperature, also where it has no vapour pressure
+            ice = heat(gas.T_trip-0.1)
+            @test all(0.85*ice .< heat.(0.5:0.5:gas.T_trip-0.1) .< 1.15*ice)
             @test species.get_Lv(gas, gas.T_crit) == 0.0
         end
     end

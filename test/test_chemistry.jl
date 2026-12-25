@@ -69,6 +69,13 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
         end
         @test isapprox(x_tot, 1.0; atol=1e-5)
 
+        # Rain can fill a layer up to round-off, and no gas may then become negative
+        atmos.condensates = ["H2O"]
+        atmos.gas_sat["H2O"][level_idx] = true
+        atmos.gas_vmr["H2O"][level_idx] = nextfloat(1.0)
+        chemistry.normalise_vmrs!(atmos, level_idx)
+        @test all(atmos.gas_vmr[g][level_idx] >= 0.0 for g in atmos.gas_names)
+
         atmosphere.deallocate!(atmos)
     end
 
@@ -657,16 +664,17 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
     # Rain in a hot layer at low pressure (water at 400 K: 2.5 bar) displaces at most the dry gas
     # -------------
     @testset "sat_aloft_evaporation_keeps_mole_fractions_physical" begin
-        for (mix, efficiency) in [
-                    (Dict("H2O"=>0.7, "N2"=>0.3),               0.05),
-                    (Dict("H2O"=>0.7, "N2"=>0.3),               1.0),
-                    (Dict("H2O"=>0.6, "NH3"=>0.3, "N2"=>0.1),   1.0),   # both evaporate
+        for (mix, condensates, efficiency) in [
+                    (Dict("H2O"=>0.7, "N2"=>0.3),               ["H2O"],        0.05),
+                    (Dict("H2O"=>0.7, "N2"=>0.3),               ["H2O"],        1.0),
+                    (Dict("H2O"=>0.6, "NH3"=>0.3, "N2"=>0.1),   ["H2O", "NH3"], 1.0),
+                    (Dict("H2O"=>0.6, "NH3"=>0.3, "N2"=>0.1),   ["NH3", "H2O"], 1.0),
                 ]
             atmos = atmosphere.Atmos_t()
             atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, spfile_name,
                             toa_heating, 1.0, 0.0, theta, 600.0, gravity, radius,
                             nlev, 1.0, p_top, mix, "",
-                            condensates=[g for g in keys(mix) if g != "N2"],
+                            condensates=condensates,
                             evap_efficiency=efficiency, check_integrity=false)
             atmosphere.allocate!(atmos,"")
 
@@ -676,9 +684,13 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
             atmosphere.calc_layer_props!(atmos)
             chemistry._sat_aloft!(atmos)
 
-            @test minimum(atmos.cond_yield["H2O"][deep]) < 0.0      # rain does evaporate
+            for c in condensates    # rain of each gas evaporates, and the rest reaches the ground
+                rain = sum(max.(atmos.cond_yield[c], 0.0))
+                @test minimum(atmos.cond_yield[c][deep]) < 0.0
+                @test isapprox(sum(atmos.cond_yield[c]), atmos.cond_accum[c]; atol=1e-9*rain)
+            end
             for g in atmos.gas_names
-                @test all(-1e-12 .<= atmos.gas_vmr[g] .<= 1 + 1e-12)
+                @test all(0.0 .<= atmos.gas_vmr[g] .<= 1 + 1e-12)
             end
             @test all(isapprox.(sum(atmos.gas_vmr[g] for g in atmos.gas_names), 1; atol=1e-9))
 
