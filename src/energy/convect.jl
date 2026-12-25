@@ -228,10 +228,9 @@ module convect
         return true
     end # end of mlt
 
-    # Parcel of gas that rises from cell i to the cell above: its path as a function of `load` (see
-    #    `moist.lift_parcel`), its mole fractions of `vaps`, and its density as a function of them.
-    #    Updates the cold trap `x_trap`. The gases that did not rain out share the rest, as in
-    #    `chemistry.normalise_vmrs!`.
+    # Parcel that rises from cell i: its path as a function of `load` (see `moist.lift_parcel`), its
+    #    mole fractions of `vaps`, and its density for such fractions. Updates the cold trap `x_trap`.
+    #    The gases that do not rain out share the rest, as in `chemistry.normalise_vmrs!`.
     function _parcel!(x_trap::Vector{Float64}, atmos::atmosphere.Atmos_t, vaps::Vector,
                         dry::Vector{String}, i::Int64, ∇_dry::Float64)
         x_sat = [get_Psat(v, atmos.tmp[i]) / atmos.p[i] for v in vaps]
