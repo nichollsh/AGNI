@@ -510,7 +510,8 @@ end
             end
             q = lo*vap.mmw / (lo*vap.mmw + (1 - lo)*m_dry)
             γ = AGNI.moist.phase_change(vap, t)[3]
-            @test isapprox(q, 1/((1 - m_dry/vap.mmw)*γ); rtol=1e-3)
+            # (the slope over 2 K misses the formula by (γ K/T)^2/6 at most, which is 0.4 % for CH4)
+            @test isapprox(q, 1/((1 - m_dry/vap.mmw)*γ); rtol=(γ/t)^2/6)
             @test isapprox(q*γ/γ_table, q_table; rtol=0.03)
         end
     end
