@@ -19,6 +19,8 @@ module moist
     const ROOT_ITERS::Int64    = 80      # largest number of iterations to find a root
     const LAYER_DLNT::Float64  = 0.02    # step in ln(T) through a layer without convection
     const LAYER_δ_MIN::Float64 = 1.0e-7  # thermal expansion that counts as zero
+    const LAYER_δ_OUT::Float64 = 1.0e-5  # thermal expansion at the top of a layer without convection
+    const LAYER_δ_LOOK::Float64 = 0.3    # thermal expansion below which thin layers are searched
     const FADE_DT_S2::Float64  = 10.0    # range in which S2 loses its effect on δ [K]
 
     """
@@ -80,7 +82,9 @@ module moist
         `f = 1 + Q ∇_dry / d`
 
     A gas does not count as condensing where it would have to evaporate on the way up, because
-    its rain has left the parcel. The gradient is continuous there.
+    its rain has left the parcel. This is where the energy and the moles of the parcel give
+        `(d + Σ x β) γ_i + Σ x γ - Σ x β γ < 1/∇_dry`
+    The gradient is continuous there.
 
     Arguments:
     - `vaps::Vector{Gas_t}` gases that condense
@@ -108,29 +112,27 @@ module moist
             x ./= max(sum(x), 1e-99)
         end
 
-        # A flat saturation curve (at very low temperatures) would evaporate rain
-        wet::Vector{Bool} = @. (β > 0.0) && (γ * ∇_dry > 1.0)
+        wet::Vector{Bool} = β .> 0.0
 
         while any(wet)
-            X = 0.0; B = 0.0; G = 0.0; Q = 0.0
+            X = 0.0; B = 0.0; G = 0.0; S = 0.0; Q = 0.0
             for i in 1:n
                 wet[i] || continue
                 X += x[i]
                 B += x[i]*β[i]
                 G += x[i]*γ[i]
-                Q += x[i]*β[i]*γ[i]
+                S += x[i]*β[i]*γ[i]
                 for j in 1:n
                     (wet[j] && (i != j)) && (Q += x[i]*x[j]*β[i]*(γ[j] - γ[i]))
                 end
             end
             d::Float64 = max(1.0 - X, 0.0)
-            ∇::Float64 = (d + B) / (d/∇_dry + Q)
+            Q += S
 
-            # Would one of several gases evaporate? That with the flattest curve does so first.
-            #    Without any other gas (d=0) they all stay saturated.
+            # Would a gas evaporate? That with the flattest curve does so first.
             i_dry = argmin(@. ifelse(wet, γ, Inf))
-            if (count(wet) == 1) || (d < 1e-12) || ((d*γ[i_dry] + G)*∇ >= 1.0)
-                return ∇, min(1.0 + Q*∇_dry/d, FLUX_FAC_MAX), wet
+            if (d + B)*γ[i_dry] + G - S > 1.0/∇_dry
+                return (d + B) / (d/∇_dry + Q), min(1.0 + Q*∇_dry/d, FLUX_FAC_MAX), wet
             end
             wet[i_dry] = false
         end
@@ -204,7 +206,7 @@ module moist
 
     The parcel follows the dry gradient `∇_dry` up to its first condensation level, and then the
     gradient from `saturated_gradient`. The rain of one gas enriches the others, and each of them
-    joins where it reaches saturation.
+    joins where it reaches saturation. A gas that would evaporate leaves, and keeps its amount.
 
     With the density `rho`, this also returns the thermal expansion `δ` along the path. Where
     `δ < 0`, convection stops. Such a layer carries the flux `F` by mixing with a coefficient
@@ -248,25 +250,25 @@ module moist
         # First condensation level
         s::Float64 = _first(any_wet, 0.0, s1)
         wet::Vector{Bool} = [is_wet(i, s) for i in eachindex(vaps)]
-        path = Path_t(vaps, wet, pure, x_vap, ∇_dry, p0, s1, rho, load)
+        path = Path_t(vaps, wet, pure, copy(x_vap), ∇_dry, p0, s1, rho, load)
         y::Float64 = log(t_dry(s))
-        wet .|= _joins(path, s, y)      # saturated apart from round-off
         f::Float64 = 1.0    # mean over the path, of which only the saturated part condenses
         δ_sum::Float64 = 0.0; δ_min::Float64 = 1.0; stop::Float64 = 0.0
 
         # From one condensation level, or edge of a layer without convection, to the next
-        while s < s1
+        while s1 - s > 1e-10
+            _regroup!(path, s, y)
             δ::Float64 = _expansion(path, s, y)
             δ_min = min(δ, δ_min)
             if δ < -LAYER_δ_MIN
-                s_new, y = _cross_layer(path, s, y)
+                s_new, y_new = _cross_layer(path, s, y)
                 stop += (s_new - s) / s1
             else
-                s_new, y, f, δ_sum, δ_min = _rise(path, s, y, _next_level(path, s, y), f, δ_sum, δ_min)
+                s_new, y_new, f, δ_sum, δ_min = _rise(path, s, y, _next_level(path, s, y), f, δ_sum, δ_min)
             end
-            s_new > s || error("The path of the parcel does not continue at $(exp(y)) K")
-            s = s_new
-            path.wet .|= _joins(path, s, y)
+            # a layer can be thinner than the round-off of s
+            (s_new > s) || (y_new < y) || error("The path of the parcel ends at $(exp(y)) K")
+            s, y = s_new, y_new
         end
 
         return exp(y), f, (stop < 1.0 - 1e-9 ? 1.0 + δ_sum/(s1*(1.0 - stop)) : 1.0), δ_min, stop
@@ -277,7 +279,7 @@ module moist
         vaps::Vector{Gas_t}
         wet::Vector{Bool}           # which gases condense, updated on the way up
         pure::Bool
-        x_vap::Vector{Float64}
+        x_vap::Vector{Float64}      # mole fractions before any of the gases `wet` condensed
         ∇_dry::Float64
         p0::Float64
         s1::Float64
@@ -300,14 +302,14 @@ module moist
     # Thermal expansion at s for y=ln(T), if the gases `wet` condense and the others keep their
     #    proportions. Vapours without any other gas have no lighter gas to mix with.
     function _expansion(path::Path_t, s::Float64, y::Float64,
-                        wet::Vector{Bool}=_gradient(path, s, y)[3])::Float64
-        isnothing(path.rho) && return 1.0
-        _all_wet(path) && return 1.0
+                        wet::Union{Vector{Bool},Nothing}=nothing)::Float64
+        (isnothing(path.rho) || _all_wet(path)) && return 1.0
+        isnothing(wet) && (wet = _gradient(path, s, y)[3])
         x = _mole_fractions(path.vaps, path.wet, path.x_vap, exp(y), path.p0*exp(-s))
         return expansion(path.vaps, wet, x, path.rho, exp(y), path.p0*exp(-s))
     end
 
-    # How far is the nearest of the other gases from saturation at s for y=ln(T)?
+    # Relative distance from saturation, p_sat/(x p) - 1, of each of the other gases at s for y=ln(T)
     function _dryness(path::Path_t, s::Float64, y::Float64)::Vector{Float64}
         all(path.wet) && return fill(Inf, length(path.wet))
         t = exp(y); p = path.p0*exp(-s)
@@ -316,35 +318,56 @@ module moist
                     for i in eachindex(x)]
     end
 
-    # Which other gases are saturated at s for y=ln(T)?
-    _joins(path::Path_t, s::Float64, y::Float64) = _dryness(path, s, y) .< 1e-9
+    # Update which gases condense from s on: those at saturation, unless they would evaporate. Such a
+    #    gas keeps the amount that it has here.
+    function _regroup!(path::Path_t, s::Float64, y::Float64)
+        joins = _dryness(path, s, y) .< 1e-9
+        while any(joins)            # the rain of one gas can saturate the next
+            path.wet .|= joins
+            joins = _dryness(path, s, y) .< 1e-9
+        end
+        wet = _gradient(path, s, y)[3]
+        wet == path.wet && return
+        path.x_vap .= _mole_fractions(path.vaps, path.wet, path.x_vap, exp(y), path.p0*exp(-s))
+        path.wet .= wet
+        return
+    end
 
     # One step of y=ln(T) along the gradient of a saturated parcel (RK4), with the flux factor, the
-    #    temperature and the condensing gases in the middle of the step
+    #    temperature and the condensing gases in the middle of the step, and those at its end
     function _step(path::Path_t, s::Float64, y::Float64, h::Float64)
         k1, _ = _gradient(path, s, y)
         k2, _ = _gradient(path, s + h/2, y - k1*h/2)
         k3, f, wet = _gradient(path, s + h/2, y - k2*h/2)
-        k4, _ = _gradient(path, s + h, y - k3*h)
-        return y - (k1 + 2*k2 + 2*k3 + k4) * h/6, f, y - k2*h/2, wet
+        k4, _, wet_end = _gradient(path, s + h, y - k3*h)
+        return y - (k1 + 2*k2 + 2*k3 + k4) * h/6, f, y - k2*h/2, wet, wet_end
     end
 
     # Follow the gradient of a saturated parcel from s to s_b, or up to where warm gas becomes the
-    #    denser one. Adds to the means of the flux factor and of the thermal expansion.
+    #    denser one or a gas stops to condense. Adds to the means of the flux factor and of the
+    #    thermal expansion.
     function _rise(path::Path_t, s::Float64, y::Float64, s_b::Float64,
                     f::Float64, δ_sum::Float64, δ_min::Float64)::NTuple{5,Float64}
         s_a::Float64 = s; h::Float64 = (s_b - s_a) / LIFT_STEPS
         δ_a::Float64 = _expansion(path, s, y)
         for i in 1:LIFT_STEPS
             s = s_a + (i-1)*h
-            dense(z) = _expansion(path, s + z, _step(path, s, y, z)[1]) + 2*LAYER_δ_MIN
+            # negative where a layer without convection begins
+            margin(z) = _expansion(path, s + z, _step(path, s, y, z)[1]) + 2*LAYER_δ_MIN
             z::Float64 = h
             if !isnothing(path.rho)
-                for z_i in (h/2, h)
-                    dense(z_i) < 0.0 && (z = _root(dense, 0.0, z_i, 1e-12); break)
+                z_i = [0.0, h/2, h]; δ_i = margin.(z_i)
+                if minimum(δ_i) < LAYER_δ_LOOK
+                    # a thin layer can hide in the step: look at least every 0.5 K, and closer
+                    #    at the start, which can be the top of a layer
+                    n = 4*ceil(Int, (exp(y) - exp(_step(path, s, y, h)[1])) / SLOPE_DT)
+                    z_i = [h*(j/n)^2 for j in 0:n]; δ_i = margin.(z_i)
                 end
+                k = something(findfirst(j -> δ_i[j] < 0.0, 2:length(z_i)), 0)
+                k > 0 && (z = _root(margin, z_i[k], z_i[k+1], 1e-12))
+                δ_min = min(δ_min, minimum(δ_i[k > 0 ? (1:k) : (1:end)]))
             end
-            y_new, f_mid, y_mid, wet = _step(path, s, y, z)
+            y_new, f_mid, y_mid, wet, wet_end = _step(path, s, y, z)
             δ = _expansion(path, s + z/2, y_mid, wet)
             δ_b = _expansion(path, s + z, y_new)
             δ_sum += ((δ_a + 4*δ + δ_b)/6 - 1.0) * z
@@ -352,7 +375,7 @@ module moist
             δ_a = δ_b
             f += (f_mid - 1.0) * z / path.s1
             y = y_new
-            z < h && return s + z, y, f, δ_sum, δ_min
+            (z < h || wet_end != path.wet) && return s + z, y, f, δ_sum, δ_min
         end
         return s_b, y, f, δ_sum, δ_min
     end
@@ -367,7 +390,9 @@ module moist
             return minimum(_dryness(path, s, y))
         end
         (all(path.wet) || (dryness(path.s1) >= 0.0)) && return path.s1
-        return _root(dryness, s_a, path.s1, 1e-12)
+        # a gas that has just stopped to condense starts at saturation
+        s_b = minimum(_dryness(path, s_a, y_a)) < 1e-9 ? s_a + 1e-3*(path.s1 - s_a) : s_a
+        return dryness(s_b) < 0.0 ? s_b : _root(dryness, s_b, path.s1, 1e-12)
     end
 
     # Cross a layer without convection, in steps of y=ln(T): up to where warm gas is lighter
@@ -387,8 +412,11 @@ module moist
             k4 = ds_dy(s - k3*h, y - h)
             return s - (k1 + 2*k2 + 2*k3 + k4) * h/6
         end
-        # positive inside of the layer
-        inside(s, y) = min(path.s1 - s, -_expansion(path, s, y), minimum(_dryness(path, s, y)))
+        # positive inside of the layer. It ends a little above δ=0, so that it does not begin again
+        #    at once. Gases that are at saturation without condensing do not count.
+        others = .!(_dryness(path, s, y) .< 1e-9)
+        inside(s, y) = min(path.s1 - s, LAYER_δ_OUT - _expansion(path, s, y),
+                            minimum(_dryness(path, s, y)[others]; init=Inf))
 
         h::Float64 = LAYER_DLNT
         s_new::Float64 = step(h)
