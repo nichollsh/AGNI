@@ -252,6 +252,9 @@ end
         cd2 = energy.eval_exchange_coeff(1.0e-8, 1.0e-2)
         @test isfinite(cd1) && cd1 > 0.0
         @test isfinite(cd2) && cd2 > 0.0
+        # value for a neutral surface layer, (k / log(h/z0))^2 with k = 0.4
+        @test isapprox(cd1, 5.6995956e-3; rtol=1e-6)                                    # log(200)
+        @test isapprox(energy.eval_exchange_coeff(50.0, 1.0e-3), 1.3667317e-3; rtol=1e-6) # log(5e4)
 
         # test calculating conductive-skin CBL flux
         atmos.tmp_magma = 1600.0
