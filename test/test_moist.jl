@@ -425,6 +425,11 @@ end
         AGNI.moist._regroup!(path, 0.0, log(t))
         @test all(AGNI.moist._dryness(path, 0.0, log(t)) .> -1e-9)
 
+        # NH3 leaves a parcel in which SO2 releases much heat, with the amount that it has at that point
+        path = AGNI.moist.Path_t(vaps[2:3], [true, true], false, [0.5, 0.4], 0.12, 1.05*sum(q[2:3])*p, 1.0, nothing, 0.0)
+        AGNI.moist._regroup!(path, 0.0, log(t))
+        @test (path.wet == [true, false]) && isapprox(path.x_vap, q[2:3] ./ (1.05*sum(q[2:3])); rtol=1e-12)
+
         # a trace that is left after the rain cannot be more than all of the gas
         for trace in (1e-9, 1e-14, 1e-17)
             x = AGNI.moist._mole_fractions(vaps[[1, 3]], [true, false], [1.0 - 2*trace, trace], 320.0, 1e6)
@@ -909,6 +914,13 @@ end
                 @test (0.005 < len[2] < 0.014) && (q[4] < 0.0)
             end
         end
+        # the thickness of a layer does not depend on the length of the path above it
+        gases = _moist_column(Dict("H2O"=>0.1, "H2"=>0.9), 300.0, 1.0; nlev=16).gas_dat
+        v = [gases["H2O"]]; rho = _rho_ideal(v, gases["H2"].mmw); x0 = [0.006568]
+        for p0 in (100450.0, 100500.0, 100550.0)
+            len = [s*lift_parcel(v, false, x0, 0.28, 274.2, p0, p0*exp(-s); rho=rho)[5] for s in (0.043, 0.12, 0.45)]
+            @test all(isapprox.(len, len[1]; atol=2e-3)) && (minimum(len) > 1e-4) && (0.001 < len[1] < 0.005)
+        end
     end
 
     # Where ice melts, a parcel in the layer without convection gets lighter, and outside of the layer
@@ -931,19 +943,28 @@ end
         curve = co2.sat_P .+ 9.0 .* log10.(min.(co2.sat_T ./ 216.6, 1.0))
         co2.sat_I = sp.extrapolate(sp.interpolate((co2.sat_T,), curve, sp.Gridded(sp.Linear())), sp.Flat())
         δ(t, p) = AGNI.moist.expansion([co2], [true], [species.get_Psat(co2, t)/p], rho, t, p)
-        lo, hi = 1e6, 1e10      # pressure at which δ=0.015 at 218 K
-        for _ in 1:60
-            mid = sqrt(lo*hi)
-            δ(218.0, mid) > 0.015 ? (hi = mid) : (lo = mid)
-        end
-        @test (δ(220.0, hi) < 0.0 < δ(218.0, hi)) && (δ(215.0, hi) < -0.1)
-        x0 = [species.get_Psat(co2, t0)/hi]
-        for part in (20.0, 200.0)       # gradient of the layer
+        for (δ_max, part) in ((0.015, 20.0), (0.015, 200.0), (0.004, 200.0), (0.001, 200.0))    # gradient of the layer
+            lo, hi = 1e6, 1e10      # pressure at which δ=δ_max at 217.6 K, where it is largest
+            for _ in 1:60
+                mid = sqrt(lo*hi)
+                δ(217.6, mid) > δ_max ? (hi = mid) : (lo = mid)
+            end
+            @test (δ(220.0, hi) < 0.0 < δ(217.6, hi)) && (δ(215.0, hi) < -0.1)
+            x0 = [species.get_Psat(co2, t0)/hi]
             s1 = 0.8/part; load = part*rho(x0, t0, hi)
             t1, _, _, _, stop = lift_parcel([co2], false, x0, 0.28, t0, hi, hi*exp(-s1); rho=rho, load=load)
-            t_ref, len, _ = _fine_path([co2], x0, rho, 0.28, t0, hi, hi*exp(-s1), load; n=16000)
-            @test isapprox(t1, t_ref; atol=0.05) && isapprox(stop*s1, len[2]; rtol=2e-3) && ((t1 > 217.0) == (part > 100.0))
+            t_ref, len, _ = _fine_path([co2], x0, rho, 0.28, t0, hi, hi*exp(-s1), load; n=32000)
+            @test isapprox(t1, t_ref; atol=0.05) && isapprox(stop*s1, len[2]; rtol=2e-3)
+            @test (δ_max < 0.01) || ((t1 > 217.0) == (part > 100.0))
         end
+
+        # H2S has such a range, 0.3 K wide, where the parts of its curve join
+        gases = _moist_column(Dict("H2S"=>0.1, "H2"=>0.9), 300.0, 1.0; nlev=16, condensates=["H2S"]).gas_dat
+        h2s = [gases["H2S"]]; rho = _rho_ideal(h2s, gases["H2"].mmw); p0 = 1.623e7; p1 = p0*exp(-0.00126)
+        x0 = [species.get_Psat(h2s[1], 226.0)/p0]
+        t1, _, _, _, stop = lift_parcel(h2s, false, x0, 0.28, 226.0, p0, p1; rho=rho, load=4128.562)
+        t_ref, len, _ = _fine_path(h2s, x0, rho, 0.28, 226.0, p0, p1, 4128.562; n=64000)
+        @test isapprox(t1, t_ref; atol=0.02) && isapprox(stop*0.00126, len[2]; rtol=2e-3)
     end
 
     # The gradient in a layer without convection is steeper than that of a rising parcel. A gas that
@@ -1140,6 +1161,11 @@ end
         # gas after rain is exactly at saturation, and vapours alone have no lighter gas to mix with
         a = column(0.108; mlt_kstop=0.03)
         @test (chemistry.calc_composition!(a, false, false, true) == 0) && energy.convection!(a) && (a.num_heavy == 19)
+        for i in 1:a.nlev_c
+            a.gas_cvmr["H2O"][i] = species.get_Psat(a.gas_dat["H2O"], a.tmp[i])/a.p[i]
+            a.gas_cvmr["H2"][i] = 1.0 - a.gas_cvmr["H2O"][i]
+        end
+        @test energy.convection!(a) && (a.num_heavy == 19)
         a = _heavy_column(Dict("NH3"=>0.5, "SO2"=>0.5), 270.0, 6.0, 0.03; nlev=20, p_top=3.0, mlt_kstop=0.03,
                             condensates=["NH3", "SO2"])
         @test (a.num_heavy == 0)
@@ -1251,6 +1277,9 @@ end
         end
         # a trace of dry gas gives the path of the pure vapour
         a, b = [_moist_column(Dict("H2O"=>1.0 - x, "He"=>x), 500.0, 20.0; nlev=16) for x in (1e-10, 2e-9)]
+        @test setpt.request!(a, ["moist"]) && setpt.request!(b, ["moist"]) && (maximum(abs, a.tmp .- b.tmp) < 0.01)
+        a, b = [_moist_column(Dict("H2O"=>0.5, "NH3"=>0.5, "He"=>x), 440.0, 100.0; nlev=16, condensates=["H2O", "NH3"])
+                for x in (0.0, 1e-10)]
         @test setpt.request!(a, ["moist"]) && setpt.request!(b, ["moist"]) && (maximum(abs, a.tmp .- b.tmp) < 0.01)
         # mole fractions count relative to their sum
         a, b = [_moist_column(Dict("H2O"=>x, "N2"=>x), 400.0, 5.0; nlev=16) for x in (0.4, 0.5)]
