@@ -75,7 +75,7 @@ A rising parcel also carries more vapour than its surroundings. This multiplies 
 ```math
 f = 1 + \frac{x_v \, \beta \, \gamma}{x_d} \nabla_\text{ad}
 ```
-averaged over the path of the parcel, where the unsaturated part counts as $f = 1$. The factor diverges for pure steam, so it is limited to 1000. This has a small effect on the temperatures, because the flux is very sensitive to $\nabla_T - \nabla_\text{moist}$. The convective velocity depends on the temperatures alone. It does not include the effect of the vapour on the density of the parcel, which stabilises atmospheres that are rich in H$_2$.
+averaged over the path of the parcel, where the unsaturated part counts as $f = 1$. The factor diverges for pure steam, so it is limited to 1000. In mixtures this has a small effect on the temperatures, because the flux is very sensitive to $\nabla_T - \nabla_\text{moist}$. In a column of pure steam the limit changes the result (by 21 W m$^{-2}$ in a test at 400 K and 3 bar), and the solver does not always converge. The convective velocity depends on the temperatures alone. It does not include the effect of the vapour on the density of the parcel, which stabilises atmospheres that are rich in H$_2$.
 
 The parcel contains the H$_2$O that reaches its cell from below, before rainout and before rain evaporates into the cell, limited by saturation at the temperature of each cell on the way (if `coldtrap = true`). Without condensation, for example above the critical point of water at 647 K, the scheme is identical to the dry one.
 

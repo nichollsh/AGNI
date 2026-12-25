@@ -129,7 +129,8 @@ module convect
                 x_sat  = get_Psat(atmos.gas_dat["H2O"], atmos.tmp[i]) / atmos.p[i]
                 x_trap = atmos.coldtrap ? min(x_trap, x_sat) : x_sat
                 tmp_par, f_moist = lift_parcel(atmos.gas_dat["H2O"],
-                                                isapprox(atmos.gas_vmr["H2O"][i], 1.0),
+                                                all(atmos.gas_cvmr[g][i] <= 0.0
+                                                    for g in atmos.gas_names if g != "H2O"),
                                                 min(atmos.gas_cvmr["H2O"][i], x_trap), ∇_ad,
                                                 atmos.tmp[i], atmos.p[i], atmos.p[i-1])
                 # f=1 if nothing condensed. Keep ∇_ad then, without the round-off of log(exp(∇))

@@ -63,8 +63,8 @@ module moist
         γ::Float64 = t_mid * log(10.0) *
                         (vap.sat_I(t_mid + SLOPE_DT) - vap.sat_I(t_mid - SLOPE_DT)) / (2*SLOPE_DT)
 
-        # The table is flat at very low temperatures
-        γ > 0.0 || return ∇_dry, 1.0
+        # A flat table (at very low temperatures) would evaporate rain, which has left the parcel
+        (β > 0.0 && γ * ∇_dry > 1.0) || return ∇_dry, 1.0
 
         return (d + x*β) / (d/∇_dry + x*β*γ), min(1.0 + x*β*γ*∇_dry/d, FLUX_FAC_MAX)
     end

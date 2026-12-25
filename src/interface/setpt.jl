@@ -567,18 +567,20 @@ module setpt
         # Work variables
         h2o = atmos.gas_dat["H2O"]
         x_bot::Float64 = atmos.gas_vmr["H2O"][end]
-        pure::Bool = isapprox(x_bot, 1.0)
-        x_vap::Float64 = 0.0; c_mol::Float64 = 0.0; tmp_par::Float64 = 0.0
+        pure::Bool = all(atmos.gas_vmr[g][end] <= 0.0 for g in atmos.gas_names if g != "H2O")
+        x_vap::Float64 = 0.0; x_i::Float64 = 0.0; c_mol::Float64 = 0.0; tmp_par::Float64 = 0.0
 
         for i in range(start=atmos.nlev_c, stop=2, step=-1)
 
-            # Molar heat capacity of the parcel, which has rained out down to saturation
-            atmosphere.calc_single_cpkc!(atmos, i)
-            c_mol = atmos.layer_μ[i] * atmos.layer_cp[i]
+            # Molar heat capacity [J mol-1 K-1] of the parcel, which has rained out down to
+            #    saturation. The cell may hold another amount of H2O.
+            c_mol = species.get_Cp(h2o, atmos.tmp[i]) * h2o.mmw
             if !pure
+                atmosphere.calc_single_cpkc!(atmos, i)
                 x_vap = min(x_bot, species.get_Psat(h2o, atmos.tmp[i]) / atmos.p[i])
-                c_mol = ((1-x_vap) * c_mol +
-                         (x_vap-x_bot) * species.get_Cp(h2o, atmos.tmp[i]) * h2o.mmw) / (1-x_bot)
+                x_i   = atmos.gas_vmr["H2O"][i]
+                c_mol = ((1-x_vap) * atmos.layer_μ[i] * atmos.layer_cp[i] +
+                         (x_vap-x_i) * c_mol) / (1-x_i)
             end
 
             tmp_par, _ = lift_parcel(h2o, pure, x_bot, phys.R_gas/c_mol,
