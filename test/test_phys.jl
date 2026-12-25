@@ -125,6 +125,37 @@ const lookup_rho = AGNI.consts._lookup_rho
         @test 1e-5 < species.get_Psat(CO2, 120.0) / 1e5 < 5e-5
     end
 
+    # Heat of evaporation or sublimation [kJ/mol] measured by the authors that the NIST Chemistry WebBook
+    # cites. The step at the triple point is the heat of melting (Vogt & Pitzer 1976, Giauque & Blue 1936).
+    @testset "latent_heat_belongs_to_the_phase_of_the_saturation_curve" begin
+        measured = Dict(
+            "CO2" => [(86.0, 27.2), (195.0, 25.2)],
+            "NH3" => [(186.0, 31.2), (239.0, 23.4)],
+            "SO2" => [(263.0, 24.9)],
+            "CH4" => [(77.0, 9.62), (112.0, 8.2), (160.0, 5.9)],
+            "H2S" => [(212.77, 18.67)],
+        )
+        melting = Dict("CH4" => 0.939, "H2S" => 2.377)
+        for (formula, points) in measured
+            gas = species.load_gas("$RES_DIR/thermodynamics/", formula, true, false)
+            heat(T) = species.get_Lv(gas, T) * gas.mmw / 1e3
+            for (T, L) in points
+                @test isapprox(heat(T), L; rtol=0.03)
+            end
+
+            # Clapeyron equation. The vapour of CO2 fills 0.91 of the ideal volume at its triple point.
+            for (T, z) in ((60.0, 1.0), (0.8*gas.T_trip, 1.0), (gas.T_trip - 0.5, formula == "CO2" ? 0.91 : 1.0),
+                           (gas.T_trip + 0.5, formula == "CO2" ? 0.91 : 1.0))
+                slope = log(species.get_Psat(gas, T+0.2) / species.get_Psat(gas, T-0.2)) / 0.4
+                @test isapprox(heat(T), z * AGNI.consts.R_gas * T^2 * slope / 1e3; rtol=0.05)
+            end
+            if haskey(melting, formula)
+                @test isapprox(heat(gas.T_trip-0.1) - heat(gas.T_trip+0.1), melting[formula]; rtol=0.03)
+            end
+            @test species.get_Lv(gas, gas.T_crit) == 0.0
+        end
+    end
+
     # S2 over liquid sulfur, from the end of the S2 data (717.15 K) to the critical point of
     # sulfur (1313 K). Pressures are in bar.
     @testset "S2_saturation_curve_continues_to_the_critical_point" begin
