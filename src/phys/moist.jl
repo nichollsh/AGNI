@@ -86,12 +86,17 @@ module moist
         `(d + Σ x β) γ_i + Σ x γ - Σ x β γ < 1/∇_dry`
     The gradient is continuous there.
 
+    If the gas does not rise, but mixing carries heat through it, its gradient is steeper. The heat
+    flux relative to `K g ρ` then adds the term `d mix` to `d + Σ x β` in `∇`, and the term
+    `(d γ_i + Σ x γ) mix` to the left side of the condition.
+
     Arguments:
     - `vaps::Vector{Gas_t}` gases that condense
     - `pure::Bool`          the parcel contains no other gas, so that `Σ x = 1`
     - `∇_dry::Float64`      gradient dln(T)/dln(p) of the mixture without condensation
     - `t::Float64`          temperature [K]
     - `p::Float64`          total pressure [Pa]
+    - `mix::Float64`        heat flux of mixing, divided by `K g ρ`
 
     Returns:
     - `∇::Float64`          gradient dln(T)/dln(p) of the parcel
@@ -99,7 +104,8 @@ module moist
     - `wet::Vector{Bool}`   which of `vaps` condense
     """
     function saturated_gradient(vaps::Vector{Gas_t}, pure::Bool, ∇_dry::Float64,
-                                    t::Float64, p::Float64)::Tuple{Float64,Float64,Vector{Bool}}
+                                    t::Float64, p::Float64; mix::Float64=0.0
+                                    )::Tuple{Float64,Float64,Vector{Bool}}
 
         # Mole fraction, latent heat, and slope of the saturation curve
         n::Int64 = length(vaps)
@@ -131,13 +137,13 @@ module moist
 
             # Would a gas evaporate? That with the flattest curve does so first.
             i_dry = argmin(@. ifelse(wet, γ, Inf))
-            if (d + B)*γ[i_dry] + G - S > 1.0/∇_dry
-                return (d + B) / (d/∇_dry + Q), min(1.0 + Q*∇_dry/d, FLUX_FAC_MAX), wet
+            if (d + B)*γ[i_dry] + G - S + (d*γ[i_dry] + G)*mix > 1.0/∇_dry
+                return (d + B + d*mix) / (d/∇_dry + Q), min(1.0 + Q*∇_dry/d, FLUX_FAC_MAX), wet
             end
             wet[i_dry] = false
         end
 
-        return ∇_dry, 1.0, wet
+        return ∇_dry * (1.0 + mix), 1.0, wet
     end
 
     """
@@ -210,8 +216,9 @@ module moist
 
     With the density `rho`, this also returns the thermal expansion `δ` along the path. Where
     `δ < 0`, convection stops. Such a layer carries the flux `F` by mixing with a coefficient
-    `K`, for `load = F/(K g)`. Its gradient is then steeper than `∇`, by `load / (ρ f / ∇_dry)`.
-    The path continues above it on the gradient `∇`.
+    `K`, for `load = F/(K g)`. Its gradient is then steeper than `∇`, by `load / (ρ f / ∇_dry)`,
+    where both `∇` and `f` count the gases that rain out at this gradient. The path continues
+    above it on the gradient `∇`.
 
     Arguments:
     - `vaps::Vector{Gas_t}`     gases that can condense
@@ -291,9 +298,10 @@ module moist
     _all_wet(path::Path_t) = path.pure && all(@. path.wet || (path.x_vap <= 0.0))
 
     # Gradient and flux factor at s for y=ln(T), and which gases condense there
-    function _gradient(path::Path_t, s::Float64, y::Float64)::Tuple{Float64,Float64,Vector{Bool}}
-        ∇, f, condenses = saturated_gradient(path.vaps[path.wet], _all_wet(path),
-                                                path.∇_dry, exp(y), path.p0*exp(-s))
+    function _gradient(path::Path_t, s::Float64, y::Float64;
+                        mix::Float64=0.0)::Tuple{Float64,Float64,Vector{Bool}}
+        ∇, f, condenses = saturated_gradient(path.vaps[path.wet], _all_wet(path), path.∇_dry,
+                                                exp(y), path.p0*exp(-s); mix=mix)
         wet::Vector{Bool} = copy(path.wet)
         wet[path.wet] = condenses
         return ∇, f, wet
@@ -396,15 +404,15 @@ module moist
     end
 
     # Cross a layer without convection, in steps of y=ln(T): up to where warm gas is lighter
-    #    again, where another gas condenses, or to the end of the path. Its flux is
+    #    again, where the gases that rain out change, or to the end of the path. Its flux is
     #    F = ρ K c_p (T/H) f (∇_T - ∇) = K g ρ f/∇_dry (∇_T - ∇), and ds/dy = -1/∇_T.
     function _cross_layer(path::Path_t, s::Float64, y::Float64)::Tuple{Float64,Float64}
-        function ds_dy(s, y)
-            ∇, f = _gradient(path, s, y)
+        function layer(s, y)
             p = path.p0*exp(-s)
             x = _mole_fractions(path.vaps, path.wet, path.x_vap, exp(y), p)
-            return -1.0 / (∇ + path.load * path.∇_dry / (f * path.rho(x, exp(y), p)))
+            return _gradient(path, s, y; mix=path.load/path.rho(x, exp(y), p))
         end
+        ds_dy(s, y) = -1.0 / layer(s, y)[1]
         function step(h)
             k1 = ds_dy(s, y)
             k2 = ds_dy(s - k1*h/2, y - h/2)
@@ -412,9 +420,14 @@ module moist
             k4 = ds_dy(s - k3*h, y - h)
             return s - (k1 + 2*k2 + 2*k3 + k4) * h/6
         end
-        # positive inside of the layer. It ends a little above δ=0, so that it does not begin again
-        #    at once. Gases that are at saturation without condensing do not count.
-        others = .!(_dryness(path, s, y) .< 1e-9)
+        # A gas at saturation that would evaporate in the parcel can rain out in the layer
+        saturated(s, y) = _dryness(path, s, y) .< 1e-9
+        path.wet .|= saturated(s, y)
+        path.wet .= layer(s, y)[3]
+        others::Vector{Bool} = .!saturated(s, y)    # gases that can reach saturation
+
+        # positive inside of the layer, which ends a little above δ=0, so that it does not begin
+        #    again at once
         inside(s, y) = min(path.s1 - s, LAYER_δ_OUT - _expansion(path, s, y),
                             minimum(_dryness(path, s, y)[others]; init=Inf))
 
@@ -425,6 +438,8 @@ module moist
         s_new::Float64 = step(h)
         while inside(s_new, y - h) > 0.0
             s, y = s_new, y - h
+            layer(s, y)[3] == path.wet || return s, y
+            others .= .!saturated(s, y)
             h = dlnt(s, y)
             s_new = step(h)
         end
