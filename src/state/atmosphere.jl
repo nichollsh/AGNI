@@ -1455,12 +1455,6 @@ module atmosphere
             end
         end
 
-        # backup mixing ratios from current state
-        for k in keys(atmos.gas_vmr)
-            atmos.gas_ovmr[k] = deepcopy(atmos.gas_vmr[k])
-            atmos.gas_cvmr[k] = deepcopy(atmos.gas_vmr[k])
-        end
-
         # set phase change quantities for each gas
         for g in atmos.gas_names
             # layers at which it is saturated
@@ -1496,6 +1490,12 @@ module atmosphere
             for g in atmos.gas_names
                 atmos.gas_vmr[g][i] /= tot_vmr
             end
+        end
+
+        # backup mixing ratios from current state
+        for k in keys(atmos.gas_vmr)
+            atmos.gas_ovmr[k] = deepcopy(atmos.gas_vmr[k])
+            atmos.gas_cvmr[k] = deepcopy(atmos.gas_vmr[k])
         end
 
         # Load gas thermodynamic data
