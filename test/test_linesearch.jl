@@ -4,6 +4,7 @@
 #   - armijo: accepted steps satisfy φ(α) <= φ_ref + c1 α dφ0; the full step is tried first;
 #             non-descent directions are refused; non-finite merits are backtracked from;
 #             invalid parameters throw ArgumentError; failure returns the best point found.
+#   - norm_slope: the derivative of a p-norm along a direction; minus the norm for a Newton step.
 #   - nonmonotone_ref: maximum over the last M merits; M=1 recovers the monotone condition.
 #   - broyden_update!: the secant equation B s = y holds after the update; the update has
 #             rank one; it vanishes when B already satisfies the secant equation.
@@ -13,7 +14,7 @@
 using Test
 using LinearAlgebra
 
-import AGNI.solver.linesearch: armijo, nonmonotone_ref, broyden_update!
+import AGNI.solver.linesearch: armijo, nonmonotone_ref, broyden_update!, norm_slope
 
 # Scalar test problem r(x) = atan(x), with root x=0. Undamped Newton diverges from
 #    |x0| > ~1.39, which is the classic example of why globalisation is needed.
@@ -100,6 +101,26 @@ _legacy_accepts(c_trial, c_full, ls_increase) = c_trial <= c_full * ls_increase
 
     # Error contract: invalid parameters throw, and a non-descent direction is refused
     #    without evaluating the merit.
+    # A damped step solves (J + D) d = -r, so the merit falls more slowly than for a Newton step.
+    #    With the slope of the Newton step, armijo refuses a good step as too small.
+    @testset "norm_slope_is_the_derivative_of_the_merit_for_any_step" begin
+        r = [3.0, -2.0, 0.0, 1e-3]
+        jd = [-1.0, 0.5, 2.0, 7.0]
+        for p in (1.5, 2.0, 4.0)
+            h = 1e-6
+            @test isapprox(norm_slope(r, jd, p), (norm(r .+ h.*jd, p) - norm(r .- h.*jd, p))/2h; rtol=1e-6)
+            @test isapprox(norm_slope(r, -0.3 .* r, p), -0.3*norm(r, p); rtol=1e-14)
+        end
+        @test norm_slope(zeros(2), ones(2), 4.0) == 0.0
+
+        J, D, r1 = -1e-6, -1.0, [1.0]       # damping far larger than the derivative
+        d = -r1[1] / (J + D)
+        merit(α) = abs(r1[1] + α*J*d)
+        α, _, n, ok = armijo(merit, 1.0, norm_slope(r1, [J*d], 4.0))
+        @test ok && (α == 1.0) && (n == 1)
+        @test !armijo(merit, 1.0, -1.0)[4]
+    end
+
     @testset "armijo_refuses_invalid_parameters_and_ascent_directions" begin
         φ(α) = (1.0 - α)^2
         @test_throws ArgumentError armijo(φ, 1.0, -2.0; c1=0.0)

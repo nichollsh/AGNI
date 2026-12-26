@@ -531,6 +531,28 @@ end
         end
     end
 
+    # No cell of a transparent gas changes its flux with temperature, so its rows are zero and
+    #    the bare matrix is singular. With damping the ground still reaches its heat balance.
+    @testset "dx_damp_solves_a_column_with_a_singular_matrix" begin
+        fluxes = (convect=false, sens_heat=false, conduct=false, latent=false, deep=false)
+        function _transparent(dx_damp)
+            atmos = _cheap_atmos()
+            atmos.κ_grey_lw = atmos.κ_grey_sw = 0.0
+            atmos.flux_int = 100.0
+            tmp = copy(atmos.tmp)
+            ok = SE.solve_energy!(atmos; sol_type=3, solve_kw..., fluxes..., dx_damp=dx_damp)
+            return ok, atmos, tmp
+        end
+        @test !_transparent(0.0)[1]
+        @test !_transparent(nextfloat(0.0))[1]      # the damping overflows
+        for dx_damp in (1.0, 30.0)
+            ok, atmos, tmp = _transparent(dx_damp)
+            @test ok
+            @test isapprox(atmos.flux_n[end], 100.0; atol=0.1)
+            @test isapprox(atmos.tmp, tmp; atol=0.1)
+        end
+    end
+
     # The damping falls with the residuals, so a column solved to a small tolerance is the same
     #    as without it, except for the thinnest level: a residual of 1e-3 W/m2 is 2 K there. A
     #    level too thin to change any flux keeps the temperature it had.

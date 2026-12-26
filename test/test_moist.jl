@@ -1411,6 +1411,8 @@ end
         for type in 1:4, (central, order) in ((true, 2), (true, 4), (false, 2), (false, 4))
             conv = jac(type, central, order, true) .- jac(type, central, order, false)
             @test isapprox(conv[1:n,1:n], ref; rtol=1e-3)
+            # the other fluxes keep their derivative to the last bit where convection has none
+            central && @test any(iszero, ref) && all(iszero, conv[1:n,1:n][iszero.(ref)])
             @test maximum(abs, [conv[n+1:end,:]; conv[:,n+1:end]']; init=0.0) < 1e-6   # ground
         end
         conv = jac(3, true, 2, true; scale=0.1) .- jac(3, true, 2, false; scale=0.1)

@@ -340,7 +340,13 @@ const lookup_rho = AGNI.consts._lookup_rho
 
         gas = species.load_gas("$RES_DIR/thermodynamics/", "H2O", true, true)
         for itp in (gas.eos_I, gas.sat_I, gas.lat_I, gas.cap_I)
-            @test all(axis isa species.Axis_t for axis in parent(itp).knots)
+            axes_ = parent(itp).knots
+            @test all(axis isa species.Axis_t for axis in axes_)
+            plain = species.extrapolate(species.interpolate(map(a -> a.knots, axes_), parent(itp).coefs,
+                                                            species.Gridded(species.Linear())), species.Flat())
+            points = [[a.knots[1] - 1.0; a.knots[1:97:end]; range(a.knots[1], a.knots[end]; length=61); a.knots[end] + 1.0]
+                        for a in axes_]
+            @test all(itp(x...) === plain(x...) for x in Iterators.product(points...))
         end
     end
 
