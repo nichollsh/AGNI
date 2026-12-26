@@ -1360,6 +1360,39 @@ end
         @test !setpt.moist_adiabat!(atmos)
     end
 
+    # The Jacobian resolves the flux of moist convection, which grows from zero to its full size
+    #    over 1e-4 of the temperature. All other fluxes keep the requested width.
+    @testset "jacobian_differentiates_moist_convection_with_narrow_differences" begin
+        atmos = _moist_column(MIXTURES["steam in H2 and CO2"]...; nlev=16, p_top=1e-2, s0=100.0)
+        @test setpt.request!(atmos, ["moist"])
+        se = solver.solve_energy; n = atmos.nlev_c
+        x0 = [atmos.tmp .* (atmos.p ./ atmos.p[end]) .^ 1e-5; atmos.tmp_surf]   # slightly steeper than neutral
+        function jac(type, central, order, convect; scale=1.0)
+            m = type > 1 ? n+1 : n; x = x0[1:m]; b = zeros(m, m)
+            @test se._calc_jac_res!(atmos, x, b, zeros(m), central, order, fill(true, m), type,
+                                    false, false, true, false, convect, true, true, false, scale, 5.0,
+                                    Ref(true), Ref(se.CODE_99), 1e-4, 1e-5, false)
+            return b
+        end
+        function flux(i, dt)            # convective flux with cell i warmer by dt
+            atmos.tmp .= x0[1:n]; atmos.tmp[i] += dt
+            atmosphere.set_tmpl_from_tmp!(atmos); atmosphere.calc_layer_props!(atmos)
+            @test energy.convection!(atmos)
+            return copy(atmos.flux_cdry)
+        end
+        slope(dt) = reduce(hcat, [diff(flux(i, dt) .- flux(i, -dt)) ./ (2*dt) for i in 1:n])
+        ref = slope(1e-5)
+        @test maximum(abs, ref) > 10.0                                  # W m-2 K-1
+        @test !isapprox(slope(1e-4 * atmos.tmp_surf), ref; rtol=0.1)    # too wide
+        for type in 1:4, (central, order) in ((true, 2), (true, 4), (false, 2), (false, 4))
+            conv = jac(type, central, order, true) .- jac(type, central, order, false)
+            @test isapprox(conv[1:n,1:n], ref; rtol=1e-3)
+            @test maximum(abs, [conv[n+1:end,:]; conv[:,n+1:end]']; init=0.0) < 1e-6   # ground
+        end
+        conv = jac(3, true, 2, true; scale=0.1) .- jac(3, true, 2, false; scale=0.1)
+        @test isapprox(conv[1:n,1:n], 0.1 .* ref; rtol=1e-3)
+    end
+
     # A solved column: the flux is constant with height, and the convecting layers follow the
     #    budget of a rising parcel. The start is a dry adiabat, which is 100 K colder.
     @testset "solved_column_follows_the_moist_budget" begin
@@ -1371,7 +1404,7 @@ end
         atmosphere.set_tmpl_from_tmp!(atmos)
         @test solver.solve_energy!(atmos; sol_type=1, latent=false, rainout=true, conduct=false,
                                     deep=false, oceans=false, modplot=0, save_frames=false,
-                                    dx_max=30.0, fd_rel=1e-7, fd_abs=1e-8, max_steps=60,
+                                    dx_max=30.0, max_steps=60,
                                     conv_atol=1e-2, conv_rtol=1e-4)
         @test maximum(atmos.flux_tot) - minimum(atmos.flux_tot) < 1.0
         top = findfirst(atmos.p .> 1e3)     # cells top to bot convect
