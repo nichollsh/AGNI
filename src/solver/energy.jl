@@ -193,6 +193,24 @@ module solve_energy
     end
 
     """
+    **Add a damping `h` [W m-2 K-1] to the diagonal of a Jacobian matrix, in place.**
+
+    This is an implicit time step in which every level stores heat, so a level which is too thin
+    to change any flux keeps its temperature, where the bare Newton step for it is random. The
+    solver lets `h` fall with the residuals, so the last steps are Newton steps: pseudo-transient
+    continuation, Kelley et al. (2008, doi:10.1137/07069866X), eqs. 1.4 and 1.5.
+
+    The residual of a cell falls when that cell warms, so `h` is subtracted there. The residual
+    of the surface (row `nlev_c+1`) rises, except when a target OLR is solved for (`sol_type=4`).
+    """
+    function _damp_diagonal!(jac::Array{Float64,2}, h::Float64, nlev_c::Int64, sol_type::Int64)
+        for i in axes(jac, 1)
+            jac[i,i] += (i > nlev_c && sol_type != 4) ? h : -h
+        end
+        return nothing
+    end
+
+    """
     **Calculate the Jacobian and residuals at `x` using a finite-difference scheme.**
 
     Internally allocates its own scratch arrays rather than requiring the caller's
@@ -449,6 +467,7 @@ module solve_energy
     - `dx_min::Float64`                 minimum step size [K]
     - `dx_max::Float64`                 maximum step size [K]
     - `dx_clip::Bool`                   apply `dx_max` to each level on its own? Otherwise scale the whole step
+    - `dx_damp::Float64`                damping of the Newton step [K]. A level which changes no flux moves by at most `dx_damp` per step. The damping falls with the residuals (0: none; only method 1)
     - `tmp_pad::Float64`                padding around hard limits on temperature floor & ceiling values
     - `max_steps::Int64`                maximum number of solver steps
     - `max_runtime::Float64`            maximum runtime in wall-clock seconds
@@ -499,7 +518,7 @@ module solve_energy
                             conduct::Bool=true, latent::Bool=true, deep::Bool=true,
                             rainout::Bool=true, oceans::Bool=true,
                             dx_min::Float64=1e-7, dx_max::Float64=400.0,
-                            dx_clip::Bool=false,
+                            dx_clip::Bool=false, dx_damp::Float64=0.0,
                             tmp_pad::Float64 = 5.0,
                             max_steps::Int64=400, max_runtime::Float64=900.0,
                             fdc::Bool=true, fdo::Int64=2,
@@ -562,6 +581,12 @@ module solve_energy
         # Validate finite-difference width, which must be finite and larger than round-off
         if !(fd_rel >= 0 && fd_abs >= 0 && 1e-12 < fd_rel + fd_abs < Inf)
             @warn "Invalid finite-difference width ($fd_rel, $fd_abs). Must be larger than 1e-12"
+            return false
+        end
+
+        # Validate damping of the step
+        if !(0 <= dx_damp < Inf) || (dx_damp > 0 && method != 1)
+            @warn "Invalid damping of the step ($dx_damp). Must be positive or zero, with method 1"
             return false
         end
 
@@ -955,6 +980,7 @@ module solve_energy
                 # @debug "        NR step"
                 # x_dif = -b\r_cur
                 copyto!(b_fac, b)       # copy Jacobian to scratch array for factorisation
+                dx_damp > 0 && _damp_diagonal!(b_fac, maximum(abs, r_cur)/dx_damp, atmos.nlev_c, sol_type)
                 copyto!(btr, r_cur)     # copy residuals to scratch array for factorisation
                 ldiv!(lu!(b_fac), btr)  # LU factorise and solve in-place
                 @. x_dif = -btr         # store the solution
