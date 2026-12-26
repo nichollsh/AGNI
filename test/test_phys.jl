@@ -322,6 +322,30 @@ const lookup_rho = AGNI.consts._lookup_rho
 
 
     # -------------
+    # Test that the place of a value in the axis of a data table is that of a bisection
+    # -------------
+    @testset "axis_of_a_table_finds_the_place_of_bisection" begin
+        order = Base.Order.Forward
+        even = collect(100.5:0.1:5000.0); cut = [collect(0.5:0.1:647.0); 647.096]
+        log_step = [0.0; exp.(range(-5.0, 9.0; length=300))]
+        for knots in (even, cut, log_step, [0.0, 1e90], [1.0, 1.0 + eps()], [5.0])
+            mid = (knots[1:end-1] .+ knots[2:end]) ./ 2
+            axis = species.Axis_t(knots)
+            values = [knots; prevfloat.(knots); nextfloat.(knots); mid; -Inf; -1e300; 1e300; Inf; NaN]
+            place(a) = [searchsortedfirst(a, x, order) for x in values]
+            @test place(axis) == place(knots)
+            @test all(in.(species._place.(Ref(axis), values), zip(zeros(Int64, length(values)), place(knots))))
+            knots in (even, cut) && @test all(species._place.(Ref(axis), [knots[2:end]; mid]) .> 1)
+        end
+
+        gas = species.load_gas("$RES_DIR/thermodynamics/", "H2O", true, true)
+        for itp in (gas.eos_I, gas.sat_I, gas.lat_I, gas.cap_I)
+            @test all(axis isa species.Axis_t for axis in parent(itp).knots)
+        end
+    end
+
+
+    # -------------
     # Test that calc_rho_gas's vapour/condensed branch test uses the evaluation
     # pressure (total pressure, under Amagat's law) rather than a species' partial
     # pressure.
