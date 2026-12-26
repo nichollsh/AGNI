@@ -186,8 +186,15 @@ module convect
                 if δ_min < 0.0
                     conv = 0.5*rho*c_p*atmos.tmpl[i] * sqrt(atmos.gl[i]/Hp) * atmos.λ_conv[i]^2/Hp
                     mix  = atmos.mlt_kstop * atmos.gl[i]
-                    atmos.flux_cdry[i] = stopped_flux(lift, atmos.tmp[i-1], log(atmos.p[i]/atmos.p[i-1]),
-                                                        conv, mix, mix*rho*f_moist*staby/∇_dry)
+                    heat = mix*rho*f_moist*staby/∇_dry
+                    # The Jacobian changes 1 cell at a time, which leaves most edges as they were
+                    inputs = vcat(atmos.tmp[i-1:i], atmos.p[i-1:i], ∇_dry, conv, mix, heat, x_vap,
+                                    [atmos.gas_cvmr[g][i] for g in dry])
+                    if inputs != atmos.stop_mem[i][1]
+                        atmos.stop_mem[i] = (inputs, stopped_flux(lift, atmos.tmp[i-1], log(atmos.p[i]/atmos.p[i-1]),
+                                                                    conv, mix, heat))
+                    end
+                    atmos.flux_cdry[i] = atmos.stop_mem[i][2]
                     atmos.Kzz[i] = atmos.mlt_kstop
                     atmos.mask_stop[i] = true
                     continue

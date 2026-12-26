@@ -355,6 +355,7 @@ module atmosphere
         Kzz_type::Int64                     # INPUT: Parametrisation of Kzz
         mask_c::Array{Bool,1}               # OUT: Layers transporting convective flux
         mask_stop::Array{Bool,1}            # OUT: Layers where heavy vapour stops convection
+        stop_mem::Vector{Tuple{Vector{Float64},Float64}}    # Last inputs and flux of `moist.stopped_flux` at each edge
         flux_cdry::Array{Float64,1}         # OUT: Convective fluxes from MLT. Dry, unless `mlt_moist=true`
         Kzz::Array{Float64,1}               # OUT: Eddy diffusion coefficient from MLT
         w_conv::Array{Float64,1}            # OUT: Convective velocities [m s-1]
@@ -2735,6 +2736,7 @@ module atmosphere
         atmos.mask_l =            falses(atmos.nlev_l)      # Phase change
         atmos.mask_c =            falses(atmos.nlev_l)      # Convection
         atmos.mask_stop =         falses(atmos.nlev_l)      # Convection stopped by heavy vapour
+        atmos.stop_mem =          fill((Float64[], 0.0), atmos.nlev_l)
 
         atmos.phs_wrk_df =        zeros(Float64, atmos.nlev_c)  # flux difference
         atmos.phs_wrk_fl =        zeros(Float64, atmos.nlev_l)  # edge fluxes
