@@ -491,9 +491,9 @@ end
         end
     end
 
-    # `dx_damp` solves (J + D) dx = -r in place of J dx = -r. D is -h for a cell and +h for the
-    #    surface, since the residual of a cell falls with its own temperature and the one of the
-    #    surface rises. h is the largest residual over `dx_damp`, so it vanishes at the solution.
+    # `dx_damp` solves (J + D) dx = -r. D is -h for a cell and +h for the surface, since the residual
+    #    of a cell falls with its own temperature and that of the surface rises. h is the largest
+    #    residual over `dx_damp`, at most `DAMP_MAX`, so it vanishes at the solution.
     @testset "dx_damp_adds_to_the_diagonal_of_the_newton_matrix" begin
         for (typ, last) in ((1, -2.0), (2, 2.0), (3, 2.0), (4, -2.0))
             jac = ones(4, 4)
@@ -522,16 +522,16 @@ end
             newton = -(jac \ r)
             @test _first(dx_damp=0.0) == _first()
             @test isapprox(_first(), newton; rtol=1e-6)
-            for dx_damp in (1.0, 30.0, 1e3)
-                h = maximum(abs, r) / dx_damp
+            for (dx_damp, h) in ((30.0, SE.DAMP_MAX), (100.0*maximum(abs, r), 0.01))
                 damped = -((jac + h * Diagonal(signs)) \ r)
                 @test isapprox(_first(dx_damp=dx_damp), damped; rtol=1e-6)
                 @test !isapprox(damped, newton; rtol=1e-3)
             end
+            @test maximum(abs, r)/30.0 > 10.0*SE.DAMP_MAX       # the limit of the damping acts at 30 K
             # A step of 1e-3 K lowers the cost by less than 1e-4 of its value. The linesearch takes
             #    the slope of this step, so it accepts the step at its first trial.
-            nrt = [(atmos = _isothermal(); SE.solve_energy!(atmos; sol_type=typ, solve_kw..., dx_damp=1e-3,
-                        ls_method=ls, dx_max=1e4, max_steps=1); atmos.num_rt_eval) for ls in (0, 3)]
+            nrt = [(atmos = _isothermal(); SE.solve_energy!(atmos; sol_type=typ, solve_kw..., dx_clip=true,
+                        ls_method=ls, dx_max=1e-3, max_steps=1); atmos.num_rt_eval) for ls in (0, 3)]
             @test nrt[2] == nrt[1] + 2      # 1 trial: thermal light and star light
         end
     end
@@ -549,8 +549,7 @@ end
             return ok, atmos, tmp
         end
         @test !_transparent(0.0)[1]
-        @test !_transparent(nextfloat(0.0))[1]      # the damping overflows
-        for (dx_damp, ls_method) in ((300.0, 0), (30.0, 0), (30.0, 1), (30.0, 3))
+        for (dx_damp, ls_method) in ((300.0, 0), (30.0, 0), (30.0, 1), (30.0, 3), (nextfloat(0.0), 0))
             ok, atmos, tmp = _transparent(dx_damp; ls_method=ls_method)
             @test ok
             @test isapprox(atmos.flux_n[end], 100.0; atol=0.1)
