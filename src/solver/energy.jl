@@ -40,6 +40,10 @@ module solve_energy
     const FD_MOIST_REL::Float64 = 1e-7
     const FD_MOIST_ABS::Float64 = 1e-8
 
+    # Largest damping of the Newton step [W m-2 K-1], the response of a black body at 76 K. It holds
+    # thin, cold levels, and is far below the response of the hot levels which carry the flux.
+    const DAMP_MAX::Float64 = 0.1
+
 
     """
     **Update the atmosphere cell-center temperatures from a solver solution-array guess.**
@@ -197,8 +201,9 @@ module solve_energy
 
     This is an implicit time step in which every level stores heat, so a level which is too thin
     to change any flux keeps its temperature, where the bare Newton step for it is random. The
-    solver lets `h` fall with the residuals, so the last steps are Newton steps: pseudo-transient
-    continuation, Kelley et al. (2008, doi:10.1137/07069866X), eqs. 1.4 and 1.5.
+    solver takes `h` of at most `DAMP_MAX`, which falls with the residuals, so the last steps are
+    Newton steps: pseudo-transient continuation, Kelley et al. (2008, doi:10.1137/07069866X),
+    eqs. 1.4 and 1.5.
 
     The residual of a cell falls when that cell warms, so `h` is subtracted there. The residual
     of the surface (row `nlev_c+1`) rises, except when a target OLR is solved for (`sol_type=4`).
@@ -468,7 +473,7 @@ module solve_energy
     - `dx_min::Float64`                 minimum step size [K]
     - `dx_max::Float64`                 maximum step size [K]
     - `dx_clip::Bool`                   apply `dx_max` to each level on its own? Otherwise scale the whole step
-    - `dx_damp::Float64`                damping of the Newton step [K]. A level whose heat balance depends on no temperature moves by at most `dx_damp` per step. The damping falls with the residuals (0: none; only method 1)
+    - `dx_damp::Float64`                damping of the Newton step [K]. Near the solution a level whose heat balance depends on no temperature moves by at most `dx_damp` per step. The damping is at most `DAMP_MAX` and falls with the residuals (0: none; only method 1)
     - `tmp_pad::Float64`                padding around hard limits on temperature floor & ceiling values
     - `max_steps::Int64`                maximum number of solver steps
     - `max_runtime::Float64`            maximum runtime in wall-clock seconds
@@ -966,7 +971,7 @@ module solve_energy
 
             # Scratch copy of the Jacobian for the factorisation, with its damping
             copyto!(b_fac, b)
-            dx_damp > 0 && _damp_diagonal!(b_fac, maximum(abs, r_cur)/dx_damp, atmos.nlev_c, sol_type)
+            dx_damp > 0 && _damp_diagonal!(b_fac, min(maximum(abs, r_cur)/dx_damp, DAMP_MAX), atmos.nlev_c, sol_type)
 
             # Check if this matrix is singular
             #    Diagonal elements are usually negative
