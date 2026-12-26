@@ -88,7 +88,7 @@ The parcel contains the vapour that reaches its cell from below, before rainout 
 
 This option needs `rainout = true`, `demixing = false`, and the Schwarzschild criterion. It must not be used with `latent_heat = true`, which describes the same heat in a different way (see [Phase change in the atmosphere](@ref)).
 
-The heat flux of a condensing column follows from a gradient that exceeds $\nabla_\text{moist}$ by very little: about $3\times10^{-5}$ to $3\times10^{-4}$ in a hydrogen-rich atmosphere between 0.01 and 1 bar, for a flux near 100 W m$^{-2}$. The default finite-difference width of the solver does not resolve this. We recommend `fd_rel = 1e-7` and `fd_abs = 1e-8` (see [Configuration reference](@ref)).
+The heat flux of a condensing column follows from a gradient that exceeds $\nabla_\text{moist}$ by very little: about $3\times10^{-5}$ to $3\times10^{-4}$ in a hydrogen-rich atmosphere between 0.01 and 1 bar, for a flux near 100 W m$^{-2}$. The solver therefore takes the derivative of the convective flux on its own, with differences of $10^{-7}$ of the temperature. All other fluxes keep the width that `fd_rel` and `fd_abs` set (see [Configuration reference](@ref)). A narrow width for all of them does not work: the radiative fluxes of very thin layers carry a relative noise near $10^{-9}$.
 
 ## Convection under heavy vapour
 

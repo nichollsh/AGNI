@@ -35,6 +35,11 @@ module solve_energy
         CODE_99  = 99 # default code (failure)
     end
 
+    # Width of the finite differences for the flux of moist convection [relative, K]. The gradient
+    # of a condensing column exceeds the moist one by 3e-5 to 3e-4 only.
+    const FD_MOIST_REL::Float64 = 1e-7
+    const FD_MOIST_ABS::Float64 = 1e-8
+
 
     """
     **Update the atmosphere cell-center temperatures from a solver solution-array guess.**
@@ -175,6 +180,19 @@ module solve_energy
     end  # end _fev!
 
     """
+    **Difference of the convective flux across each layer at the solution array `x`** [W m-2]
+
+    This is the convective part of the residuals of `_fev!`: no convective flux enters the ground.
+    """
+    function _convective_dif!(atmos::atmosphere.Atmos_t, x::Array{Float64,1}, sol_type::Int64,
+                                easy_sf::Float64, step_ok::Ref{Bool})::Array{Float64,1}
+        _set_tmps!(atmos, x, sol_type)
+        atmosphere.calc_layer_props!(atmos)
+        step_ok[] &= energy.convection!(atmos)
+        return easy_sf .* diff(atmos.flux_cdry)
+    end
+
+    """
     **Calculate the Jacobian and residuals at `x` using a finite-difference scheme.**
 
     Internally allocates its own scratch arrays rather than requiring the caller's
@@ -224,10 +242,16 @@ module solve_energy
 
         ok::Bool = true
 
+        # Moist convection is differentiated on its own, with narrow differences
+        split::Bool = atmos.mlt_moist && convect
+
         # Evalulate residuals at x
         ok = ok && _fev!(atmos, x, resid, sol_type, oceans, chem, rainout,
                             latent, convect, sens_heat, conduct, deep, easy_sf,
                             step_ok, code, compose=compose_jac)
+        r_base = copy(resid)    # residuals without the flux that is differentiated on its own
+        layers = 1:atmos.nlev_c
+        split && (r_base[layers] .-= diff(atmos.flux_cdry))
 
         # For each level...
         for i in 1:arr_len
@@ -253,14 +277,14 @@ module solve_energy
             # Forward part (1 step)
             x_s[i] = x[i] + fd_s
             ok = ok && _fev!(atmos, x_s, rf1, sol_type, oceans, chem, rainout,
-                                latent, convect, sens_heat, conduct, deep, easy_sf,
+                                latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                 step_ok, code)
 
             # Forward part (2 step)
             if order == 4
                 x_s[i] = x[i] + 2.0*fd_s
                 ok = ok && _fev!(atmos, x_s, rf2, sol_type, oceans, chem, rainout,
-                                    latent, convect, sens_heat, conduct, deep, easy_sf,
+                                    latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                     step_ok, code)
             end
 
@@ -269,14 +293,14 @@ module solve_energy
                 # (1 step)
                 x_s[i] = x[i] - fd_s
                 ok = ok && _fev!(atmos, x_s, rb1, sol_type, oceans, chem, rainout,
-                                    latent, convect, sens_heat, conduct, deep, easy_sf,
+                                    latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                     step_ok, code)
 
                 # (2 step)
                 if order == 4
                     x_s[i] = x[i] - 2.0*fd_s
                     ok = ok && _fev!(atmos, x_s, rb2, sol_type, oceans, chem, rainout,
-                                        latent, convect, sens_heat, conduct, deep, easy_sf,
+                                        latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                         step_ok, code)
                 end
             end
@@ -295,12 +319,21 @@ module solve_energy
             else
                 if order == 4
                     # 4th order forward difference
-                    @. jacob[:,i] = (-rf2 + 4.0*rf1 - 3.0*resid)/(2.0*fd_s)
+                    @. jacob[:,i] = (-rf2 + 4.0*rf1 - 3.0*r_base)/(2.0*fd_s)
                 else
                     # 2nd order forward difference
-                    @. jacob[:,i] = (rf1 - resid)/fd_s
+                    @. jacob[:,i] = (rf1 - r_base)/fd_s
                 end
             end # end central/forward
+
+            # Add the derivative of the convective flux
+            if split
+                fd_s = x[i] * FD_MOIST_REL + FD_MOIST_ABS
+                for dx in (fd_s, -fd_s)
+                    x_s[i] = x[i] + dx
+                    jacob[layers,i] .+= _convective_dif!(atmos, x_s, sol_type, easy_sf, step_ok) ./ (2.0*dx)
+                end
+            end
         end # end levels
 
         return ok
