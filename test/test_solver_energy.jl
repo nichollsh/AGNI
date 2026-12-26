@@ -491,9 +491,9 @@ end
         end
     end
 
-    # `dx_damp` solves (J + D) dx = -r. D is -h for a cell and +h for the surface, since the residual
-    #    of a cell falls with its own temperature and that of the surface rises. h is the largest
-    #    residual over `dx_damp`, at most `DAMP_MAX`, so it vanishes at the solution.
+    # `dx_damp` solves (J + D) dx = -r. D is -h where the residual falls with the temperature of its
+    #    row (each cell, and the surface for a target OLR) and +h where it rises (the surface else).
+    #    h is the largest residual over `dx_damp`, at most `DAMP_MAX`, so it vanishes at the solution.
     @testset "dx_damp_adds_to_the_diagonal_of_the_newton_matrix" begin
         for (typ, last) in ((1, -2.0), (2, 2.0), (3, 2.0), (4, -2.0))
             jac = ones(4, 4)
@@ -527,9 +527,11 @@ end
                 @test isapprox(_first(dx_damp=dx_damp), damped; rtol=1e-6)
                 @test !isapprox(damped, newton; rtol=1e-3)
             end
+            @test SE.DAMP_MAX == 0.1
             @test maximum(abs, r)/30.0 > 10.0*SE.DAMP_MAX       # the limit of the damping acts at 30 K
-            # A step of 1e-3 K lowers the cost by less than 1e-4 of its value. The linesearch takes
-            #    the slope of this step, so it accepts the step at its first trial.
+            # With a fixed ground, a step of 1e-3 K in each level lowers the cost by less than 1e-4 of
+            #    its value. The linesearch takes the slope of this step, so it accepts it at once.
+            typ == 1 || continue
             nrt = [(atmos = _isothermal(); SE.solve_energy!(atmos; sol_type=typ, solve_kw..., dx_clip=true,
                         ls_method=ls, dx_max=1e-3, max_steps=1); atmos.num_rt_eval) for ls in (0, 3)]
             @test nrt[2] == nrt[1] + 2      # 1 trial: thermal light and star light
@@ -555,6 +557,34 @@ end
             @test isapprox(atmos.flux_n[end], 100.0; atol=0.1)
             @test isapprox(atmos.tmp, tmp; atol=0.1)
         end
+
+        # A cell with a residual r moves by |r|/h: by `dx_damp` up to |r| = `dx_damp`*`DAMP_MAX`, and
+        #    above that by |r|/`DAMP_MAX`. The other cells have no residual, so they stay.
+        for (flux, move) in ((1.0, 30.0), (2.9, 30.0), (20.0, 200.0))
+            atmos = _cheap_atmos()
+            atmos.κ_grey_lw = atmos.κ_grey_sw = 0.0
+            @test atmosphere.set_deep_heating!(atmos, atmos.p[8], 0.01, 0.0, flux, "mass", "clamp", "abs")
+            tmp = copy(atmos.tmp)
+            SE.solve_energy!(atmos; sol_type=1, solve_kw..., fluxes..., deep=true, dx_damp=30.0,
+                                ls_method=0, dx_max=1e4, max_steps=1)
+            @test isapprox(abs.(atmos.tmp - tmp), [i == 8 ? move : 0.0 for i in 1:atmos.nlev_c]; atol=1e-6)
+        end
+
+        # Damping lets a weakly emitting ground take 40 K, which lowers the cost by 4e-5 of its value.
+        #    The linesearch takes the slope of the damped step, so it accepts the step at once.
+        nrt = map((0, 3)) do ls
+            atmos = _cheap_atmos()
+            atmos.κ_grey_lw = atmos.κ_grey_sw = 0.0
+            atmos.albedo_s = 1.0 - 1e-5
+            atmos.target_olr = 4.0
+            fill!(atmos.tmp, 99.0)                  # the ground starts 1 K hotter
+            atmosphere.set_tmpl_from_tmp!(atmos)
+            SE.solve_energy!(atmos; sol_type=4, solve_kw..., fluxes..., dx_damp=30.0,
+                                ls_method=ls, dx_max=1e4, max_steps=1)
+            @test isapprox(atmos.tmp_surf, 140.0; atol=0.1)
+            return atmos.num_rt_eval
+        end
+        @test nrt[2] == nrt[1] + 2      # 1 trial: thermal light and star light
     end
 
     # The damping falls with the residuals, so a column solved to a small tolerance is the same
