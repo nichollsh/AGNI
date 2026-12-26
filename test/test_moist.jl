@@ -41,19 +41,19 @@ function _moist_column(mix::Dict, tmp_surf::Float64, p_surf::Float64;
 end
 
 # Saturation curves with a constant latent heat: pressure [Pa] at a temperature [K], heat [J mol-1].
-#    Tests that need two vapours close to saturation use them, so that they do not depend on the gas data.
-#    A real gas has less heat than the slope of its curve gives: `real` holds this ratio for a gas.
+#    Tests that need two vapours close to saturation use them, so that new gas data do not move their
+#    states. `ratio`: latent heat of a gas over the heat that its curve gives (1 for an ideal vapour).
 const SIMPLE_CURVES = Dict("CO2"=>(2.74e4, 180.0, 2.59e4), "H2S"=>(1.18e4, 180.0, 2.2e4),
                            "SO2"=>(6.2e4, 250.0, 2.7e4), "NH3"=>(1.18e5, 250.0, 2.2e4), "H2O"=>(196.0, 260.0, 4.8e4))
-function _simple_curves!(gases::Dict; real::Dict=Dict())
-    sp = AGNI.species; line(x, y) = sp.extrapolate(sp.interpolate((x,), y, sp.Gridded(sp.Linear())), sp.Flat())
+function _simple_curves!(gases::Dict; ratio::Dict=Dict())
     for (name, (p, t, heat)) in SIMPLE_CURVES
         haskey(gases, name) || continue
         gas = gases[name]; gas.T_crit = 450.0
         gas.sat_T = collect(50.0:0.1:gas.T_crit); gas.lat_T = copy(gas.sat_T)
         gas.sat_P = @. log10(p) - heat/(R_GAS*log(10.0))*(1/gas.sat_T - 1/t)
-        gas.lat_H = fill(get(real, name, 1.0)*heat/gas.mmw, length(gas.lat_T))
-        gas.sat_I = line(gas.sat_T, gas.sat_P); gas.lat_I = line(gas.lat_T, gas.lat_H)
+        gas.lat_H = fill(get(ratio, name, 1.0)*heat/gas.mmw, length(gas.lat_T))
+        gas.sat_I = species._interpolator((gas.sat_T,), gas.sat_P)
+        gas.lat_I = species._interpolator((gas.lat_T,), gas.lat_H)
     end
     return gases
 end
@@ -374,7 +374,7 @@ end
     #    gas. Without the terms that couple the two gases, the result is wrong by over 1 %.
     @testset "saturated_gases_are_coupled" begin
         gases = _simple_curves!(_moist_column(SEVERAL["CO2 and H2S"][1], 230.0, 30.0; nlev=16, condensates=["CO2", "H2S"]).gas_dat;
-                                 real=Dict("CO2"=>0.45))
+                                 ratio=Dict("CO2"=>0.45))
         vaps = [gases[c] for c in ("CO2", "H2S")]; t = 170.05; ∇_dry = 0.25
         p = sum(species.get_Psat(v, t) for v in vaps)/0.75
         x(t, p) = [species.get_Psat(v, t)/p for v in vaps]
