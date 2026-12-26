@@ -1124,6 +1124,30 @@ end
         end
     end
 
+    # The search for the flux through a stopped layer runs again only if one of its inputs has
+    #    changed. A column that it has seen before must get the flux of a new column, to the last bit.
+    @testset "stopped_layer_remembers_its_flux" begin
+        mix = Dict("H2O"=>0.3, "NH3"=>0.1, "H2"=>0.4, "He"=>0.2)    # NH3 does not condense, but it has weight
+        a = _heavy_column(mix, 480.0, 50.0, 0.27; nlev=40, p_top=0.5, mlt_kstop=0.03, condensates=["H2O", "NH3"])
+        i = findlast(a.mask_stop); f = copy(a.flux_cdry)
+        a.stop_mem[i] = (a.stop_mem[i][1], 2.0*f[i])
+        @test energy.convection!(a) && (a.flux_cdry[i] == 2.0*f[i]) && (a.flux_cdry[1:i-1] == f[1:i-1])
+
+        changes = [a -> a.tmp[i] += 1e-5, a -> a.tmp[i-1] -= 1e-5, a -> a.p[i] *= 1 + 1e-7, a -> a.p[i-1] *= 1 - 1e-7,
+                    a -> a.layer_cp[i] *= 1 + 1e-7, a -> a.layer_ρ[i] *= 1 + 1e-7, a -> a.gl[i] *= 1 + 1e-7,
+                    a -> a.mlt_kstop *= 1 + 1e-7, a -> a.gas_cvmr["H2O"][i:end] .*= 1 - 1e-4,
+                    a -> a.gas_cvmr["NH3"][i] -= 1e-4,
+                    a -> (a.gas_cvmr["H2"][i] += 1e-4; a.gas_cvmr["He"][i] -= 1e-4)]
+        for change! in changes
+            energy.convection!(a); old = a.flux_cdry[i]
+            change!(a)
+            energy.convection!(a); f .= a.flux_cdry
+            a.stop_mem .= Ref((Float64[], 0.0))
+            energy.convection!(a)
+            @test (a.flux_cdry == f) && (f[i] != old)
+        end
+    end
+
     # The option changes nothing, to the last bit, where the vapour is light, in dry gas, and
     #    in pure steam
     @testset "light_vapour_never_stops_convection" begin
