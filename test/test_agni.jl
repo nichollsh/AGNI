@@ -587,6 +587,16 @@ end
     @test unclipped != steps(dx_clip=true)
 end
 
+# The optional `execution.dx_damp` key must reach the solver.
+@testset "agni_from_config_dx_damp" begin
+    logs, ok = Test.collect_test_logs() do
+        AGNI.run_from_config(_solver_cfg(dx_damp=-2))
+    end
+    @test !ok
+    @test any(occursin("Invalid damping of the step (-2.0)", string(l.message)) for l in logs)
+    @test AGNI.run_from_config(_solver_cfg(dx_damp=100))
+end
+
 @testset "agni_main" begin
     # nonexistent config path raises before any file I/O
     @test_throws ErrorException AGNI.main(cfg_path="/nonexistent/path/to/config.toml")

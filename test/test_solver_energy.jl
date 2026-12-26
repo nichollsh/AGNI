@@ -12,6 +12,7 @@ OUT_DIR  = joinpath(ROOT_DIR, "out/")
 # _calc_jac_res! (now standalone functions), without needing a real SOCRATES
 # solve.
 function _cheap_atmos(; nlev_centre::Int=16,
+                        p_top::Float64=1e-6,
                         tmp_floor::Float64=atmosphere.CFG_tmp_floor,
                         hill_radius::Float64=atmosphere.CFG_hill_radius)
     atmos = atmosphere.Atmos_t()
@@ -20,7 +21,7 @@ function _cheap_atmos(; nlev_centre::Int=16,
                             1000.0, 1.0, 0.0, 60.0,
                             500.0,
                             10.0, 6.37e6,
-                            nlev_centre, 100.0, 1e-6,
+                            nlev_centre, 100.0, p_top,
                             Dict("H2O" => 1.0), "";
                             real_gas=false,
                             thermo_functions=false,
@@ -276,7 +277,11 @@ end
                           ((fd_rel=0.0, fd_abs=0.0), "Invalid finite-difference width"),
                           ((fd_rel=0.0, fd_abs=1e-16), "Invalid finite-difference width"),
                           ((fd_abs=NaN,), "Invalid finite-difference width"),
-                          ((fd_rel=Inf,), "Invalid finite-difference width"))
+                          ((fd_rel=Inf,), "Invalid finite-difference width"),
+                          ((dx_damp=-30.0,), "Invalid damping of the step"),
+                          ((dx_damp=NaN,), "Invalid damping of the step"),
+                          ((dx_damp=Inf,), "Invalid damping of the step"),
+                          ((dx_damp=30.0, method=3), "Invalid damping of the step"))
             atmos_bad = _cheap_atmos()
             logs, converged = Test.collect_test_logs() do
                 SE.solve_energy!(atmos_bad; sol_type=1, max_steps=2, modplot=0,
@@ -368,8 +373,8 @@ end
     # Shared settings for the tests below: tolerances tight enough that each method
     #    must make real progress from the fixture's isothermal initial state
     solve_kw = (modplot=0, save_frames=false, conv_atol=1e-3, conv_rtol=1e-4, max_steps=100)
-    function _solve(; sol_type::Int64=1, kw...)
-        atmos = _cheap_atmos()
+    function _solve(; sol_type::Int64=1, p_top::Float64=1e-6, kw...)
+        atmos = _cheap_atmos(p_top=p_top)
         logs, ok = Test.collect_test_logs(; min_level=Logging.Info) do
             SE.solve_energy!(atmos; sol_type=sol_type, solve_kw..., kw...)
         end
@@ -483,6 +488,67 @@ end
             ok_c, tmp_c, _, _ = _solve(sol_type=1, ls_method=ls, dx_max=35.0, dx_clip=true)
             @test ok_s && ok_c
             @test isapprox(tmp_c, tmp_s; atol=0.1)
+        end
+    end
+
+    # `dx_damp` solves (J + D) dx = -r in place of J dx = -r. D is -h for a cell and +h for the
+    #    surface, since the residual of a cell falls with its own temperature and the one of the
+    #    surface rises. h is the largest residual over `dx_damp`, so it vanishes at the solution.
+    @testset "dx_damp_adds_to_the_diagonal_of_the_newton_matrix" begin
+        for (typ, last) in ((1, -2.0), (2, 2.0), (3, 2.0), (4, -2.0))
+            jac = ones(4, 4)
+            SE._damp_diagonal!(jac, 2.0, typ == 1 ? 4 : 3, typ)
+            @test jac == ones(4, 4) + Diagonal([-2.0, -2.0, -2.0, last])
+        end
+
+        for (typ, signs) in ((1, fill(-1.0, 16)), (3, vcat(fill(-1.0, 16), 1.0)))
+            function _isothermal()
+                atmos = _cheap_atmos()
+                atmos.tmp .= 500.0
+                atmos.tmp_surf = 500.0
+                atmosphere.set_tmpl_from_tmp!(atmos)
+                return atmos
+            end
+            x = _x_for(_isothermal(), typ)    # the solver starts from the same guess
+            function _first(; kw...)
+                atmos = _isothermal()
+                SE.solve_energy!(atmos; sol_type=typ, solve_kw..., ls_method=0, dx_max=1e4, max_steps=1, kw...)
+                return vcat(atmos.tmp, atmos.tmp_surf)[1:length(x)] .- x
+            end
+            jac, r = zeros(length(x), length(x)), zeros(length(x))
+            @test SE._calc_jac_res!(_isothermal(), x, jac, r, true, 2, fill(true, length(x)),
+                                    typ, true, false, true, true, true, true, true, true,
+                                    1.0, 5.0, Ref(true), Ref(SE.CODE_99), 1e-4, 1e-5, false)
+            newton = -(jac \ r)
+            @test _first(dx_damp=0.0) == _first()
+            @test isapprox(_first(), newton; rtol=1e-6)
+            for dx_damp in (1.0, 30.0, 1e3)
+                h = maximum(abs, r) / dx_damp
+                damped = -((jac + h * Diagonal(signs)) \ r)
+                @test isapprox(_first(dx_damp=dx_damp), damped; rtol=1e-6)
+                @test !isapprox(damped, newton; rtol=1e-3)
+            end
+        end
+    end
+
+    # The damping falls with the residuals, so a column solved to a small tolerance is the same
+    #    as without it, except for the thinnest level: a residual of 1e-3 W/m2 is 2 K there. A
+    #    level too thin to change any flux keeps the temperature it had.
+    @testset "dx_damp_vanishes_at_the_solution" begin
+        tight = (conv_atol=1e-3, conv_rtol=1e-10, max_steps=100)
+        for sol_type in (1, 3)
+            ok_0, tmp_0, _, _ = _solve(; sol_type=sol_type, tight...)
+            ok_d, tmp_d, _, _ = _solve(; sol_type=sol_type, dx_damp=30.0, tight...)
+            @test ok_0
+            @test ok_d
+            @test isapprox(tmp_d[1], tmp_0[1]; atol=3.0)
+            @test isapprox(tmp_d[2:end], tmp_0[2:end]; atol=0.1)
+
+            tmp_i = _cheap_atmos(p_top=1e-16).tmp    # start column with a top of 1e-11 Pa
+            ok_d, tmp_d, _, _ = _solve(sol_type=sol_type, p_top=1e-16, dx_damp=30.0)
+            @test ok_d
+            @test isapprox(tmp_d[1:2], tmp_i[1:2]; atol=0.1)
+            @test abs(tmp_d[end] - tmp_i[end]) > 100.0
         end
     end
 
