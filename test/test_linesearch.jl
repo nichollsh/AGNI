@@ -4,7 +4,6 @@
 #   - armijo: accepted steps satisfy φ(α) <= φ_ref + c1 α dφ0; the full step is tried first;
 #             non-descent directions are refused; non-finite merits are backtracked from;
 #             invalid parameters throw ArgumentError; failure returns the best point found.
-#   - norm_slope: the derivative of a p-norm along a direction; minus the norm for a Newton step.
 #   - nonmonotone_ref: maximum over the last M merits; M=1 recovers the monotone condition.
 #   - broyden_update!: the secant equation B s = y holds after the update; the update has
 #             rank one; it vanishes when B already satisfies the secant equation.
@@ -99,8 +98,6 @@ _legacy_accepts(c_trial, c_full, ls_increase) = c_trial <= c_full * ls_increase
         @test φα < 1e-12 * φ0
     end
 
-    # Error contract: invalid parameters throw, and a non-descent direction is refused
-    #    without evaluating the merit.
     # A damped step solves (J + D) d = -r, so the merit falls more slowly than for a Newton step.
     #    With the slope of the Newton step, armijo refuses a good step as too small.
     @testset "norm_slope_is_the_derivative_of_the_merit_for_any_step" begin
@@ -121,6 +118,8 @@ _legacy_accepts(c_trial, c_full, ls_increase) = c_trial <= c_full * ls_increase
         @test !armijo(merit, 1.0, -1.0)[4]
     end
 
+    # Error contract: invalid parameters throw, and a non-descent direction is refused
+    #    without evaluating the merit.
     @testset "armijo_refuses_invalid_parameters_and_ascent_directions" begin
         φ(α) = (1.0 - α)^2
         @test_throws ArgumentError armijo(φ, 1.0, -2.0; c1=0.0)

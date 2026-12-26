@@ -187,7 +187,8 @@ module convect
                     conv = 0.5*rho*c_p*atmos.tmpl[i] * sqrt(atmos.gl[i]/Hp) * atmos.λ_conv[i]^2/Hp
                     mix  = atmos.mlt_kstop * atmos.gl[i]
                     heat = mix*rho*f_moist*staby/∇_dry
-                    # The Jacobian changes 1 cell at a time, which leaves most edges as they were
+                    # The Jacobian changes 1 cell at a time, which leaves most edges as they were.
+                    #    The gas data are not among the inputs: they are fixed after `allocate!`.
                     inputs = vcat(atmos.tmp[i-1:i], atmos.p[i-1:i], ∇_dry, conv, mix, heat, x_vap,
                                     [atmos.gas_cvmr[g][i] for g in dry])
                     if inputs != atmos.stop_mem[i][1]

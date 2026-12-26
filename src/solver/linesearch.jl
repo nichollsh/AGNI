@@ -28,7 +28,7 @@ module linesearch
     points returning a non-finite merit are halved. See Nocedal & Wright (2006, Sec. 3.5).
 
     For a Newton step `d = -J⁻¹ r` and merit `φ(α) = ‖r(x + α d)‖ₚ`, the directional
-    derivative is `dφ0 = -φ0`, for any p-norm.
+    derivative is `dφ0 = -φ0`, for any p-norm. See [`norm_slope`](@ref) for other steps.
 
     Arguments:
     - `φ::Function`         merit function along the search direction, `φ(α)::Float64`
@@ -190,6 +190,24 @@ module linesearch
         return true
     end # end broyden_update!
 
-    export armijo, nonmonotone_ref, broyden_update!
+    """
+    **Derivative of `‖r + α d‖ₚ` with respect to `α`, at `α=0`.**
+
+    For a step `dx`, `d = J dx` is the change of the residuals in the linear model.
+
+    Arguments:
+    - `r::Array{Float64,1}`   residuals
+    - `d::Array{Float64,1}`   change of the residuals for the full step
+    - `p::Float64`            order of the norm, p > 1
+
+    Returns:
+    - `s::Float64`            slope, in the units of `r`
+    """
+    function norm_slope(r::Array{Float64,1}, d::Array{Float64,1}, p::Float64)::Float64
+        c = norm(r, p)
+        return c > 0.0 ? sum(@. sign(r) * abs(r/c)^(p-1.0) * d) : 0.0
+    end
+
+    export armijo, nonmonotone_ref, broyden_update!, norm_slope
 
 end

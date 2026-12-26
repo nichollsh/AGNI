@@ -18,7 +18,7 @@ module solve_energy
     import ..chemistry
     import ..ocean
     import ..golden: gs_search
-    import ..linesearch: armijo, nonmonotone_ref, broyden_update!
+    import ..linesearch: armijo, nonmonotone_ref, broyden_update!, norm_slope
 
     # Status codes for solver
     @enum STATUSCODE begin
@@ -347,10 +347,11 @@ module solve_energy
             # Add the derivative of the convective flux
             if split
                 fd_s = x[i] * FD_MOIST_REL + FD_MOIST_ABS
-                for dx in (fd_s, -fd_s)
+                dif = map((fd_s, -fd_s)) do dx
                     x_s[i] = x[i] + dx
-                    jacob[layers,i] .+= _convective_dif!(atmos, x_s, sol_type, easy_sf, step_ok) ./ (2.0*dx)
+                    _convective_dif!(atmos, x_s, sol_type, easy_sf, step_ok)
                 end
+                jacob[layers,i] .+= (dif[1] .- dif[2]) ./ (2.0*fd_s)
             end
         end # end levels
 
@@ -467,7 +468,7 @@ module solve_energy
     - `dx_min::Float64`                 minimum step size [K]
     - `dx_max::Float64`                 maximum step size [K]
     - `dx_clip::Bool`                   apply `dx_max` to each level on its own? Otherwise scale the whole step
-    - `dx_damp::Float64`                damping of the Newton step [K]. A level which changes no flux moves by at most `dx_damp` per step. The damping falls with the residuals (0: none; only method 1)
+    - `dx_damp::Float64`                damping of the Newton step [K]. A level whose heat balance depends on no temperature moves by at most `dx_damp` per step. The damping falls with the residuals (0: none; only method 1)
     - `tmp_pad::Float64`                padding around hard limits on temperature floor & ceiling values
     - `max_steps::Int64`                maximum number of solver steps
     - `max_runtime::Float64`            maximum runtime in wall-clock seconds
@@ -963,10 +964,14 @@ module solve_energy
             rt_prev = atmos.rt_scheme
             force_full = false
 
-            # Check if jacobian is singular
+            # Scratch copy of the Jacobian for the factorisation, with its damping
+            copyto!(b_fac, b)
+            dx_damp > 0 && _damp_diagonal!(b_fac, maximum(abs, r_cur)/dx_damp, atmos.nlev_c, sol_type)
+
+            # Check if this matrix is singular
             #    Diagonal elements are usually negative
             #    Off-diagonals are usually positive
-            if _is_singular(b)
+            if _is_singular(b_fac)
                 code[] = CODE_SIN
                 step_ok[] = false
                 break
@@ -979,8 +984,6 @@ module solve_energy
                 # Newton-Raphson step
                 # @debug "        NR step"
                 # x_dif = -b\r_cur
-                copyto!(b_fac, b)       # copy Jacobian to scratch array for factorisation
-                dx_damp > 0 && _damp_diagonal!(b_fac, maximum(abs, r_cur)/dx_damp, atmos.nlev_c, sol_type)
                 copyto!(btr, r_cur)     # copy residuals to scratch array for factorisation
                 ldiv!(lu!(b_fac), btr)  # LU factorise and solve in-place
                 @. x_dif = -btr         # store the solution
@@ -1152,10 +1155,11 @@ module solve_energy
 
                 # Cost at x_old, and its directional derivative along x_dif. For a Newton
                 #    step this is the negative of the cost, scaled by s_clip, for any p-norm.
-                #    It is only an estimate when `dx_clip` changed the direction of the step.
+                #    Damping and `dx_clip` change the direction of the step.
                 ls_c0 = _cost(r_base)
+                ls_d0 = dx_damp > 0 || dx_clip ? norm_slope(r_base, b*x_dif, cost_exponent) : -s_clip*ls_c0
                 push!(c_hist, ls_c0)
-                ls_alpha, ls_cost, _, ls_ok = armijo(_ls_merit, ls_c0, -s_clip * ls_c0;
+                ls_alpha, ls_cost, _, ls_ok = armijo(_ls_merit, ls_c0, ls_d0;
                                                 φ_ref=nonmonotone_ref(c_hist, ls_memory),
                                                 α_min=ls_min_scale, max_iter=ls_max_steps)
 
