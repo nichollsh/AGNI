@@ -47,6 +47,45 @@ module species
     ENABLE_CMS19::Bool    = true
 
 
+    """
+    **Axis of a data table.**
+
+    Nearly all axes in the data files have an even step. The place of a value then follows from the
+    mean step, without a search by bisection through up to 50000 knots.
+    """
+    struct Axis_t <: AbstractVector{Float64}
+        knots::Vector{Float64}      # strictly ascending
+        rate::Float64               # mean number of knots per unit of the axis
+    end
+    Axis_t(knots::Vector{Float64}) = Axis_t(knots, (length(knots)-1) / (last(knots)-first(knots)))
+    Base.size(axis::Axis_t) = size(axis.knots)
+    Base.@propagate_inbounds Base.getindex(axis::Axis_t, i::Int64) = axis.knots[i]
+
+    # First knot which is not below x. This is the method that the interpolators call.
+    function Base.searchsortedfirst(axis::Axis_t, x::Real, order::Base.Order.ForwardOrdering)::Int64
+        i::Int64 = _place(axis, x)
+        return i > 0 ? i : searchsortedfirst(axis.knots, x, order)
+    end
+
+    # The same from the mean step, or 0 if x is not within 1 knot of that place
+    function _place(axis::Axis_t, x::Real)::Int64
+        knots = axis.knots
+        guess::Float64 = (x - first(knots)) * axis.rate
+        isfinite(guess) || return 0
+        i::Int64 = 1 + ceil(Int64, clamp(guess, 0.0, length(knots)))
+        for j in (i, i-1, i+1)
+            if (2 <= j <= length(knots)) && isless(knots[j-1], x) && !isless(knots[j], x)
+                return j
+            end
+        end
+        return 0
+    end
+
+    # Linear interpolator of `values` on the `axes` of a table, with constant-value extrapolation
+    _interpolator(axes, values) =
+                extrapolate(interpolate(map(Axis_t, axes), values, Gridded(Linear())), Flat())
+
+
     # Structure containing data for a single gas
     mutable struct Gas_t
 
@@ -359,10 +398,7 @@ module species
                     # interpolate to 2D grid
                     deduplicate_knots!(gas.eos_T)
                     deduplicate_knots!(gas.eos_P)
-                    gas.eos_I = extrapolate(interpolate(
-                                                        (gas.eos_T,gas.eos_P), gas.eos_ρ,
-                                                        Gridded(Linear())), # linear interp.
-                                            Flat()) # constant-value extrap.
+                    gas.eos_I = _interpolator((gas.eos_T, gas.eos_P), gas.eos_ρ)
                 end # /EOS
 
             end # /NetCDF
@@ -387,9 +423,9 @@ module species
             deduplicate_knots!(gas.cap_T)
             deduplicate_knots!(gas.lat_T)
             deduplicate_knots!(gas.sat_T)
-            gas.cap_I = extrapolate(interpolate((gas.cap_T,), gas.cap_C, Gridded(Linear())), Flat())
-            gas.lat_I = extrapolate(interpolate((gas.lat_T,), gas.lat_H, Gridded(Linear())), Flat())
-            gas.sat_I = extrapolate(interpolate((gas.sat_T,), gas.sat_P, Gridded(Linear())), Flat())
+            gas.cap_I = _interpolator((gas.cap_T,), gas.cap_C)
+            gas.lat_I = _interpolator((gas.lat_T,), gas.lat_H)
+            gas.sat_I = _interpolator((gas.sat_T,), gas.sat_P)
         end
 
         # Particle mass [kg] from the final molar mass (N_A = R_gas / k_B)
