@@ -40,6 +40,24 @@ function _moist_column(mix::Dict, tmp_surf::Float64, p_surf::Float64;
     return atmos
 end
 
+# Saturation curves with a constant latent heat: pressure [Pa] at a temperature [K], heat [J mol-1].
+#    Tests that need two vapours close to saturation use them, so that they do not depend on the gas data.
+#    A real gas has less heat than the slope of its curve gives: `real` holds this ratio for a gas.
+const SIMPLE_CURVES = Dict("CO2"=>(2.74e4, 180.0, 2.59e4), "H2S"=>(1.18e4, 180.0, 2.2e4),
+                           "SO2"=>(6.2e4, 250.0, 2.7e4), "NH3"=>(1.18e5, 250.0, 2.2e4), "H2O"=>(196.0, 260.0, 4.8e4))
+function _simple_curves!(gases::Dict; real::Dict=Dict())
+    sp = AGNI.species; line(x, y) = sp.extrapolate(sp.interpolate((x,), y, sp.Gridded(sp.Linear())), sp.Flat())
+    for (name, (p, t, heat)) in SIMPLE_CURVES
+        haskey(gases, name) || continue
+        gas = gases[name]; gas.T_crit = 450.0
+        gas.sat_T = collect(50.0:0.1:gas.T_crit); gas.lat_T = copy(gas.sat_T)
+        gas.sat_P = @. log10(p) - heat/(R_GAS*log(10.0))*(1/gas.sat_T - 1/t)
+        gas.lat_H = fill(get(real, name, 1.0)*heat/gas.mmw, length(gas.lat_T))
+        gas.sat_I = line(gas.sat_T, gas.sat_P); gas.lat_I = line(gas.lat_T, gas.lat_H)
+    end
+    return gases
+end
+
 # Molar heat capacity of the dry gases [J mol-1 K-1], for mole fractions `mix`
 function _cp_dry(gases::Dict, mix::Dict, t::Float64)
     dry = [g for g in keys(mix) if g != "H2O"]
@@ -355,7 +373,8 @@ end
     # Two saturated gases in a dry gas, against the derivatives of their amounts per mole of dry
     #    gas. Without the terms that couple the two gases, the result is wrong by over 1 %.
     @testset "saturated_gases_are_coupled" begin
-        gases = _moist_column(SEVERAL["CO2 and H2S"][1], 230.0, 30.0; nlev=16, condensates=["CO2", "H2S"]).gas_dat
+        gases = _simple_curves!(_moist_column(SEVERAL["CO2 and H2S"][1], 230.0, 30.0; nlev=16, condensates=["CO2", "H2S"]).gas_dat;
+                                 real=Dict("CO2"=>0.45))
         vaps = [gases[c] for c in ("CO2", "H2S")]; t = 170.05; ∇_dry = 0.25
         p = sum(species.get_Psat(v, t) for v in vaps)/0.75
         x(t, p) = [species.get_Psat(v, t)/p for v in vaps]
@@ -375,8 +394,8 @@ end
     #    saturation pressures add up to the total pressure. The heat of one vapour can keep the
     #    parcel warmer. Then the other one would evaporate, so it keeps its moles instead.
     @testset "vapours_without_other_gas" begin
-        gases = merge(_moist_column(SEVERAL["CO2 and H2S"][1], 230.0, 30.0; nlev=16, condensates=["CO2", "H2S"]).gas_dat,
-                      _moist_column(Dict("H2O"=>0.4, "NH3"=>0.3, "SO2"=>0.3), 300.0, 1.0; nlev=16).gas_dat)
+        gases = _simple_curves!(merge(_moist_column(SEVERAL["CO2 and H2S"][1], 230.0, 30.0; nlev=16, condensates=["CO2", "H2S"]).gas_dat,
+                                      _moist_column(Dict("H2O"=>0.4, "NH3"=>0.3, "SO2"=>0.3), 300.0, 1.0; nlev=16).gas_dat))
         for (names, t, ∇_dry, all_wet) in ((["H2O", "NH3"], 260.0, 0.27, true), (["H2O", "NH3"], 290.0, 0.27, true),
                     (["CO2", "H2S"], 190.3, 0.27, false), (["SO2", "NH3"], 250.0, 0.12, false),
                     (["SO2", "NH3"], 278.0, 0.11, false)), order in (names, reverse(names))
@@ -474,9 +493,9 @@ end
     # The rain of one gas enriches the others, so they condense earlier than their fraction in
     #    the unsaturated parcel suggests
     @testset "rain_enriches_the_other_vapours" begin
-        gases = _moist_column(SEVERAL["CO2 and H2S"][1], 230.0, 30.0; nlev=16, condensates=["CO2", "H2S"]).gas_dat
+        gases = _simple_curves!(_moist_column(SEVERAL["CO2 and H2S"][1], 230.0, 30.0; nlev=16, condensates=["CO2", "H2S"]).gas_dat)
         vaps = [gases[c] for c in ("CO2", "H2S")]; t0 = 180.0; ∇_dry = 0.25
-        p0 = species.get_Psat(vaps[1], t0)/0.25; x = [0.25, 0.98*species.get_Psat(vaps[2], t0)/p0]
+        p0 = species.get_Psat(vaps[1], t0)/0.14; x = [0.14, 0.98*species.get_Psat(vaps[2], t0)/p0]
         enriched(t, p) = x[2]*(1 - species.get_Psat(vaps[1], t)/p)/(1 - x[1])
         ratio(t, p) = enriched(t, p)*p/species.get_Psat(vaps[2], t)     # 1 at saturation
         for lnp in (0.05, 0.1, 0.2)
@@ -984,7 +1003,7 @@ end
     # Below its triple point, the saturation curve is steeper. A layer without convection can then
     #    end just above this point, and the gas would get heavy again below it.
     @testset "layer_ends_above_the_triple_point" begin
-        gases = _moist_column(Dict("CO2"=>0.1, "H2"=>0.9), 300.0, 1.0; nlev=16, condensates=["CO2"]).gas_dat
+        gases = _simple_curves!(_moist_column(Dict("CO2"=>0.1, "H2"=>0.9), 300.0, 1.0; nlev=16, condensates=["CO2"]).gas_dat)
         co2 = gases["CO2"]; rho = _rho_ideal([co2], gases["H2"].mmw); t0 = 230.0; sp = AGNI.species
         curve = co2.sat_P .+ 9.0 .* log10.(min.(co2.sat_T ./ 216.6, 1.0))
         co2.sat_I = sp.extrapolate(sp.interpolate((co2.sat_T,), curve, sp.Gridded(sp.Linear())), sp.Flat())
@@ -1016,8 +1035,8 @@ end
     # The gradient in a layer without convection is steeper than that of a rising parcel. A gas that
     #    would evaporate in the parcel can rain out there, and it then carries heat as the others do.
     @testset "all_gases_that_rain_out_carry_the_flux" begin
-        gases = _moist_column(Dict("CO2"=>0.2, "H2S"=>0.2, "SO2"=>0.1, "NH3"=>0.1, "H2"=>0.3, "N2"=>0.1), 300.0, 1.0; nlev=16,
-                                condensates=["CO2", "H2S", "SO2", "NH3"]).gas_dat; n = 0
+        gases = _simple_curves!(_moist_column(Dict("CO2"=>0.2, "H2S"=>0.2, "SO2"=>0.1, "NH3"=>0.1, "H2"=>0.3, "N2"=>0.1), 300.0, 1.0; nlev=16,
+                                condensates=["CO2", "H2S", "SO2", "NH3"]).gas_dat); n = 0
         for (names, dry, ∇_dry, t0, x_rel, p0, load) in ((["CO2", "H2S", "SO2"], "H2", 0.15, 266.0, [0.9, 1.0, 1.0], 9e6, 900.0),
                                                     (["SO2", "NH3"], "N2", 0.12, 260.0, [1.0, 0.95], 6e5, 100.0),
                                                     (["SO2", "NH3"], "N2", 0.12, 260.0, [1.0, 1.0], 6e5, 10.0))
