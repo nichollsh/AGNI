@@ -1417,6 +1417,11 @@ end
         end
         conv = jac(3, true, 2, true; scale=0.1) .- jac(3, true, 2, false; scale=0.1)
         @test isapprox(conv[1:n,1:n], 0.1 .* ref; rtol=1e-3)
+
+        atmos.Kzz_type = 9      # not a type: the calculation of convection fails
+        done = Ref(true)
+        se._convective_dif!(atmos, x0[1:n], 1, 1.0, done)
+        @test !done[]
     end
 
     # A solved column: the flux is constant with height, and the convecting layers follow the

@@ -528,6 +528,11 @@ end
                 @test isapprox(_first(dx_damp=dx_damp), damped; rtol=1e-6)
                 @test !isapprox(damped, newton; rtol=1e-3)
             end
+            # A step of 1e-3 K lowers the cost by less than 1e-4 of its value. The linesearch takes
+            #    the slope of this step, so it accepts the step at its first trial.
+            nrt = [(atmos = _isothermal(); SE.solve_energy!(atmos; sol_type=typ, solve_kw..., dx_damp=1e-3,
+                        ls_method=ls, dx_max=1e4, max_steps=1); atmos.num_rt_eval) for ls in (0, 3)]
+            @test nrt[2] == nrt[1] + 2      # 1 trial: thermal light and star light
         end
     end
 
