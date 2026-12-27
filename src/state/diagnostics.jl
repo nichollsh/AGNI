@@ -193,7 +193,7 @@ module diagnostics
         sigma /= x_tot
 
         # average mmw
-        m_bar::Float64 = atmos.layer_μ[i] * k_B / R_gas
+        m_bar::Float64 = atmosphere.true_mmw(atmos, i) * k_B / R_gas
 
         # particle number density
         n::Float64     = atmos.p[i] / (k_B * atmos.tmp[i])

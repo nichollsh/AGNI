@@ -330,6 +330,8 @@ module save
             var_rho =       defVar(ds, "density",   Float64, ("nlev_c",)         ;  nc_comp..., attrib = OrderedDict("units" => "kg m-3", "long_name" => "Density of the dry phase at cell centres"))
             var_cp =        defVar(ds, "cp",        Float64, ("nlev_c",)         ;  nc_comp..., attrib = OrderedDict("units" => "J K-1 kg-1"))
             var_mmw =       defVar(ds, "mmw",       Float64, ("nlev_c",)         ;  nc_comp..., attrib = OrderedDict("units" => "kg mol-1"))
+            var_s_n =       defVar(ds, "sulfur_n",  Float64, ("nlev_c",)         ;  nc_comp..., attrib = OrderedDict("units" => "1", "long_name" => "Moles of gas per mole of x_gas, in which S2 stands for S2 to S8"))
+            var_s_S2 =      defVar(ds, "sulfur_S2", Float64, ("nlev_c",)         ;  nc_comp..., attrib = OrderedDict("units" => "1", "long_name" => "Share of the sulfur atoms of S2 to S8 that is in S2"))
             var_gases =     defVar(ds, "gases",     Char,    ("nchars", "ngases");  nc_comp..., ) # Transposed cf JANUS because of how Julia stores arrays
             var_x =         defVar(ds, "x_gas",     Float64, ("ngases", "nlev_c");  nc_comp..., attrib = OrderedDict("units" => "mol mol-1")) # ^^
             var_cldl  =     defVar(ds, "cloud_mmr", Float64, ("nlev_c",)         ;  nc_comp..., attrib = OrderedDict("units" => "kg kg-1", "long_name" => "Cloud mass mixing ratio relative to dry air"))
@@ -388,7 +390,9 @@ module save
             var_tmpl[:] =   atmos.tmpl
             var_r[:]    =   atmos.r
             var_rl[:]   =   atmos.rl
-            var_mmw[:]  =   atmos.layer_μ
+            var_mmw[:]  =   [atmosphere.true_mmw(atmos, i) for i in 1:atmos.nlev_c]
+            var_s_n[:]  =   atmos.layer_n
+            var_s_S2[:] =   atmos.layer_S2
             var_cp[:]  =    atmos.layer_cp
             var_rho[:]  =   atmos.layer_ρ
             var_grav[:]  =  atmos.g

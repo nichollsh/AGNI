@@ -229,6 +229,10 @@ module radtrans
                     atmos.atm.gas_mix_ratio[1, i, i_gas] = atmos.gas_vmr[s_gas][i] *
                                                             atmos.gas_dat[s_gas].mmw /
                                                             atmos.layer_μ[i]
+                    # of the sulfur vapour, only S2 has opacity data
+                    if s_gas == "S2"
+                        atmos.atm.gas_mix_ratio[1, i, i_gas] *= atmos.layer_S2[i]
+                    end
                 else
                     atmos.atm.gas_mix_ratio[1, i, i_gas] = 0.0
                 end

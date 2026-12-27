@@ -268,7 +268,7 @@ module plotting
                     continue
                 end
                 for i in 1:atmos.nlev_c
-                    sat_t[i] = species.get_Tdew(atmos.gas_dat[c], atmos.p[i]*atmos.gas_vmr[c][i])
+                    sat_t[i] = atmosphere.dew_temperature(atmos, c, atmos.p[i], i)
                     if sat_t[i] > atmos.gas_dat[c].T_crit-0.1
                         sat_t[i] = NaN
                     end
