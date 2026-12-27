@@ -1499,7 +1499,7 @@ module atmosphere
         # Sulfur vapour is stored as S2 only, and without S2 the option has no effect
         atmos.sulfur_vapour = atmos.sulfur_vapour && ("S2" in atmos.gas_names)
         if atmos.sulfur_vapour
-            if any(g in atmos.gas_names for g in ("S3","S4","S5","S6","S7","S8"))
+            if any(any(atmos.gas_vmr[g] .> 0) for g in intersect(atmos.gas_names, ("S3","S4","S5","S6","S7","S8")))
                 @error "The option sulfur_vapour takes all sulfur vapour as S2. Remove S3 to S8 from the gases."
                 return false
             end
