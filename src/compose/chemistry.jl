@@ -369,7 +369,7 @@ module chemistry
                                         (atmos.g[j] * atmos.layer_μ[j])
 
                 # Evaporation efficiency factor
-                #   This is how close the layer can be brought to saturation by evap.
+                #   This fraction of the deficit evaporates, and then dilutes the layer.
                 #   In reality, this would depend on the microphysical processes.
                 dm_sat *= atmos.evap_efficiency
 
@@ -384,11 +384,13 @@ module chemistry
 
                 # mix the evaporated gas into the layer: this dilutes all gases
                 #   dx is the number of evaporated moles per mole of gas in the layer
+                #   dx < 0 is an excess which condenses: only the dry gases replace it
                 dx = dp_sat / atmos.p[j]
+                dilution = 1.0 + max(dx, 0.0)
                 for g in atmos.gas_names
-                    atmos.gas_vmr[g][j] /= 1.0 + dx
+                    atmos.gas_vmr[g][j] /= dilution
                 end
-                atmos.gas_vmr[c][j] += dx / (1.0 + dx)
+                atmos.gas_vmr[c][j] += dx / dilution
 
                 # flag as 'saturated' - somewhat a misnomer
                 atmos.gas_sat[c][j] = true
