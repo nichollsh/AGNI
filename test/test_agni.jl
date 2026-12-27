@@ -540,6 +540,12 @@ end
         end
     end
 
+    # the latent heat of water does not count the reactions of sulfur
+    wet = _sulfur_cfg(; sulfur_vapour=true, latent_heat=true, rainout=true)
+    wet["composition"]["vmr_dict"] = Dict("S2" => 0.3, "H2O" => 0.7)
+    wet["composition"]["condensates"] = ["H2O"]
+    @test AGNI.run_from_config(wet)
+
     # partial pressures as an input would need the split into S2 to S8
     pressures = _sulfur_cfg(; sulfur_vapour=true)
     delete!(pressures["composition"], "vmr_dict"); delete!(pressures["composition"], "p_surf")
