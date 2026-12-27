@@ -17,6 +17,7 @@ module AGNI
     include("phys/species.jl"); import .species; export species
     include("phys/density.jl"); import .density; export density
     include("phys/phys.jl"); import .phys; export phys
+    include("phys/sulfur.jl"); import .sulfur; export sulfur
     include("phys/guillot.jl"); import .guillot; export guillot
     include("energy/mie.jl"); import .mie; export mie
     include("energy/aerosol_optics.jl"); import .aerosol_optics; export aerosol_optics
