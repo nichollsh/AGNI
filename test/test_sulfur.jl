@@ -528,8 +528,7 @@ end
     end
 
     # -------------
-    # Solved column with a grey gas: every level carries the same flux. The reactions make the
-    #    gradient of the rising gas small enough to convect, and the column loses more heat.
+    # Solved grey column: with the reactions it convects and loses more heat, at the same flux on each level
     # -------------
     @testset "solved_column" begin
         on, off = (sulfur_column(; on=on, x=0.58, T=1200.0, p_surf=100.0, nlev=30) for on in (true, false))
