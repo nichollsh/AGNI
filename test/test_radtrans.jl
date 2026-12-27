@@ -803,4 +803,41 @@ end
             @test atmos.load_all_opacities == expect
         end
     end
+
+    # Sulfur vapour: only the share of the sulfur in S2 absorbs. The SO2 table takes the name S2.
+    #    The reference has the setting off, the amount of S2 lowered by hand, and the layer
+    #    masses of the first column, whose gravity falls less with height.
+    @testset "sulfur_vapour_opacity" begin
+        sf = "$RES_DIR/spectral_files/Proudspire/32/Proudspire.sf"
+        function _column(on)
+            atmos = atmosphere.Atmos_t()
+            @test atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, sf, 1000.0, 1.0, 0.0, 45.0, 900.0,
+                                    gravity, radius, 20, 10.0, 1e-3, Dict("S2" => 0.3, "N2" => 0.7), "";
+                                    real_gas=false, sulfur_vapour=on)
+            atmosphere.allocate!(atmos, "$RES_DIR/stellar_spectra/sun.txt")
+            atmos.gas_soc_names = replace(atmos.gas_soc_names, "SO2" => "S2")
+            @. atmos.tmpl = 900.0 * (atmos.pl / atmos.p_boa)^0.1
+            @. atmos.tmp  = 900.0 * (atmos.p / atmos.p_boa)^0.1
+            atmosphere.calc_layer_props!(atmos)
+            return atmos
+        end
+        on, by_hand, all_S2 = _column(true), _column(false), _column(false)
+        share = [sulfur.sulfur_split(on.tmp[i], on.p[i], 0.3)[2] for i in 1:on.nlev_c]
+        @test maximum(share) < 0.9
+        by_hand.gas_vmr["S2"] .*= share
+        for a in (by_hand, all_S2)
+            @test isapprox(a.layer_σ, on.layer_σ; rtol=0.01)
+            a.layer_σ .= on.layer_σ
+        end
+        for a in (on, by_hand, all_S2)
+            energy.radtrans!(a, true)
+            energy.radtrans!(a, false)
+        end
+        for f in (:band_u_lw, :band_d_lw, :band_u_sw, :band_d_sw)
+            @test all(isapprox.(getfield(on, f), getfield(by_hand, f); rtol=1e-6, atol=1e-9))
+        end
+        # all sulfur as S2 gives another flux
+        @test !isapprox(on.flux_u_lw[1], all_S2.flux_u_lw[1]; rtol=1e-3)
+        foreach(atmosphere.deallocate!, (on, by_hand, all_S2))
+    end
 end

@@ -512,6 +512,43 @@ end
     end
 end
 
+# The optional `physics.sulfur_vapour` key must reach the atmosphere, and it excludes the
+#    options which would lose sulfur atoms or count a heat of reaction twice
+@testset "agni_from_config_sulfur_vapour" begin
+    function _sulfur_cfg(; kwargs...)
+        cfg = _minimal_greygas_cfg()
+        cfg["execution"]["solver"] = "none"
+        cfg["plots"]["contribution"] = false
+        cfg["composition"]["vmr_dict"] = Dict("S2" => 0.3, "N2" => 0.7)
+        cfg["composition"]["condensates"] = ["S2"]
+        cfg["planet"]["tmp_surf"] = 900.0
+        cfg["execution"]["initial_state"] = Any["iso", "900"]
+        cfg["physics"]["convection_crit"] = "s"
+        for (k, v) in kwargs
+            cfg["physics"][string(k)] = v
+        end
+        return cfg
+    end
+
+    # moles of gas per mole of the stored gas at the ground, from the output file
+    for (kwargs, expected) in (((;), 1.0), ((; sulfur_vapour=false), 1.0),
+                               ((; sulfur_vapour=true), sulfur.sulfur_split(900.0, 1e6, 0.3)[1]))
+        cfg = _sulfur_cfg(; kwargs...)
+        @test AGNI.run_from_config(cfg)
+        Dataset(joinpath(cfg["files"]["output_dir"], "atm.nc"), "r") do ds
+            @test isapprox(ds["sulfur_n"][end], expected; rtol=1e-2)
+        end
+    end
+
+    for bad in ((; chemistry=true), (; latent_heat=true, rainout=true), (; convection_crit="l"))
+        logs, ok = Test.collect_test_logs() do
+            AGNI.run_from_config(_sulfur_cfg(; sulfur_vapour=true, bad...))
+        end
+        @test !ok
+        @test any(occursin("sulfur_vapour", l.message) for l in logs if l.level == Logging.Error)
+    end
+end
+
 # The optional `execution.broyden` key must reach the solver: when enabled, solver steps
 #    using a Broyden-updated Jacobian (flag `Br`) appear in the log; when absent, as in
 #    older configuration files, none appear. The removed `jacobinewton` solver (a duplicate
