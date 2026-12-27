@@ -692,4 +692,57 @@ Some more content
         rm(tmpdir; force=true, recursive=true)
     end
 
+    # -------------
+    # The stellar spectrum is inserted into a private copy of the spectral file. The original
+    # keeps its content when it is a symlink, when it is read-only, and when an earlier run
+    # left a link to it at the output path. The copy itself is the same in all these cases.
+    # -------------
+    @testset "original_spectral_file_keeps_its_content" begin
+        source = joinpath(RES_DIR, "spectral_files", "Proudspire", "32", "Proudspire.sf")
+        exts = ("", "_k")
+        contents(path) = [read(path*ext) for ext in exts]
+        original = contents(source)
+
+        # Set up an atmosphere with a star; `prepare` changes the files of the case beforehand
+        function runtime_file(prepare::Function)
+            tmpdir = mktempdir()
+            shared = joinpath(tmpdir, "shared.sf")
+            input  = joinpath(tmpdir, "input.sf")
+            output = joinpath(mkdir(joinpath(tmpdir, "io")), "runtime.sf")
+            for (ext, bytes) in zip(exts, original)
+                write(shared*ext, bytes)
+                prepare(shared*ext, input*ext, output*ext)
+            end
+            spfile = isfile(input) ? input : shared
+
+            atmos = AGNI.atmosphere.Atmos_t()
+            @test AGNI.atmosphere.setup!(atmos, ROOT_DIR, tmpdir, spfile,
+                                    1000.0, 1.0, 0.0, 45.0, 300.0, 10.0, 1.0e7,
+                                    20, 1.0, 1e-5, Dict("H2O"=>1.0), "";
+                                    IO_DIR=dirname(output),
+                                    real_gas=false, thermo_functions=false)
+            @test AGNI.atmosphere.allocate!(atmos, joinpath(RES_DIR, "stellar_spectra", "sun.txt"))
+            AGNI.atmosphere.deallocate!(atmos)
+
+            # The original is intact, and the output is a real file that its owner can write
+            @test contents(shared) == original
+            @test !any(islink(output*ext) for ext in exts)
+            @test all(filemode(output*ext) & 0o200 != 0 for ext in exts)
+
+            result = contents(output)
+            rm(tmpdir; force=true, recursive=true)
+            return result
+        end
+
+        ordinary = runtime_file((shared, input, output) -> nothing)
+        @test ordinary[1] != original[1]    # the star is in the copy
+
+        @testset "$name" for (name, prepare) in (
+                "symlink"   => (shared, input, output) -> symlink(shared, input),
+                "read_only" => (shared, input, output) -> chmod(shared, 0o444),
+                "old_link"  => (shared, input, output) -> symlink(shared, output))
+            @test runtime_file(prepare) == ordinary
+        end
+    end
+
 end
