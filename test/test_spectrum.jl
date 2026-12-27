@@ -692,11 +692,9 @@ Some more content
         rm(tmpdir; force=true, recursive=true)
     end
 
-    # -------------
-    # The stellar spectrum is inserted into a private copy of the spectral file. The original
-    # keeps its content when it is a symlink, when it is read-only, and when an earlier run
-    # left a link to it at the output path. The copy itself is the same in all these cases.
-    # -------------
+    # The stellar spectrum goes into a private copy of the spectral file. The original keeps its
+    # content when it is a symlink, is read-only, or is linked from the output path by an older
+    # run, and the copy is the same in all these cases.
     @testset "original_spectral_file_keeps_its_content" begin
         source = joinpath(RES_DIR, "spectral_files", "Proudspire", "32", "Proudspire.sf")
         exts = ("", "_k")
