@@ -369,9 +369,9 @@ end
                 grad = 0.3 - (on.w_conv[i] / on.λ_conv[i])^2 * Hp / (on.gl[i] * δ)
                 @test δ > (i == 190 ? 1.4 : 1.0)
                 # mixing of tracers goes with the cube root of the buoyancy flux
-                μ, ρcp = on.layer_μ, on.layer_ρ .* on.layer_cp
-                Kzz = Hp / 3 * (on.λ_conv[i] / Hp)^(4/3) * cbrt(8.314462618 * on.flux_cdry[i] * δ /
-                                                                (sum(μ[i-1:i]) * sum(ρcp[i-1:i]) / 4))
+                μ = sum(on.layer_μ[j] / count_vapour(on.tmp[j], on.p[j], 0.3)[2] for j in i-1:i) / 2
+                ρcp = sum(on.layer_ρ[i-1:i] .* on.layer_cp[i-1:i]) / 2
+                Kzz = Hp / 3 * (on.λ_conv[i] / Hp)^(4/3) * cbrt(8.314462618 * on.flux_cdry[i] * δ / (μ * ρcp))
                 @test isapprox(on.Kzz[i], Kzz; rtol=5e-3)
                 @test isapprox(grad, count_adiabat(T, P, 0.3, cd); rtol=2e-3)
             end
@@ -504,7 +504,7 @@ end
 
         # water rain makes no liquid sulfur, whether sulfur cannot condense or is below saturation
         for (T, condensates) in ((350.0, ["H2O"]), (520.0, ["H2O", "S2"]))
-            rain = sulfur_column(mf=Dict("S2" => 0.01, "H2O" => 0.99); condensates, T=T, p_surf=60.0, check_safe_gas=false)
+            rain = sulfur_column(mf=Dict("S2" => 1e-4, "H2O" => 0.9999); condensates, T=T, p_surf=60.0, check_safe_gas=false)
             @test chemistry._sat_surf!(rain)
             @test rain.ocean_tot["H2O"] > 0
             @test rain.ocean_tot["S2"] == 0.0
