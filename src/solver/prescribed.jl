@@ -157,9 +157,13 @@ module solve_prescribed
             _olrfunc!(T_surf)
         end
 
-        # calc LW contribution function. The latent heat of sulfur vapour is not supported.
+        # With condensable sulfur vapour, the latent heat of S2 would count its reactions twice
+        latent::Bool = !(atmos.sulfur_vapour && ("S2" in atmos.condensates))
+        latent || @warn "The latent heat is off, because sulfur_vapour does not support that of S2"
+
+        # calc LW contribution function
         energy.calc_fluxes!(atmos,  radiative=true,
-                                latent_heat=!(atmos.sulfur_vapour && ("S2" in atmos.condensates)), convective=true, sens_heat=true,
+                                latent_heat=latent, convective=true, sens_heat=true,
                                 conductive=true, deep=true,
                                 calc_cf=true, calc_hr=true)
 

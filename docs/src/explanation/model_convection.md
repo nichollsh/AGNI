@@ -45,7 +45,7 @@ where $T$ is the local temperature, $c_{pm}$ is the heat capacity per unit mass,
 ```math
 w = \lambda \sqrt{\frac{g}{H} \, (\nabla_T - \nabla_\text{ad})}
 ```
-is the characteristic convective velocity. The convective flux is positive (upward) wherever $\nabla_T > \nabla_\text{ad}$.
+is the characteristic convective velocity. The convective flux is positive (upward) wherever $\nabla_T > \nabla_\text{ad}$. With `physics.sulfur_vapour = true`, the term under the square root takes the factor $\delta$ of [Sulfur vapour S2 to S8](@ref), since the density of a warm parcel also falls through its extra molecules.
 
 Two mixing-length parametrisations are available, selected via the `mlt_asymptotic` option:
 
@@ -80,7 +80,7 @@ Following Charnay et al. ([2015](https://iopscience.iop.org/article/10.1088/0004
 ```math
 K_{zz} = \frac{H_p}{3} \left(\frac{\lambda_{\text{conv}}}{H_p}\right)^{4/3} \left(\frac{R_{\text{gas}} F_c}{\mu \rho c_p}\right)^{1/3}
 ```
-where $H_p$ is the pressure scale height, $R_{\text{gas}}$ is the gas constant, $F_c$ is the convective energy flux, $\mu$ is the mean molecular weight, $\rho$ is the density, and $c_p$ is the specific heat capacity at constant pressure.
+where $H_p$ is the pressure scale height, $R_{\text{gas}}$ is the gas constant, $F_c$ is the convective energy flux, $\mu$ is the mean molecular weight, $\rho$ is the density, and $c_p$ is the specific heat capacity at constant pressure. With `physics.sulfur_vapour = true`, the last bracket takes the factor $\delta$ as well.
 
 In non-convective (radiative) regions, $K_{zz}$ is extended using a power-law scaling with pressure:
 ```math

@@ -123,17 +123,44 @@ module chemistry
 
 
     """
-    **Mass of the sulfur vapour in a column with the composition of the bottom layer.**
+    **Mass of the sulfur vapour in a well-mixed column.**
 
     Arguments:
     - `atmos::Atmos_t`      the atmosphere struct instance to be used.
+    - `p_gas::Dict`         partial pressures at the surface [Pa]; `S2` is not read
+    - `p_S::Float64`        pressure of S2 to S8 together [Pa]
 
     Returns:
     - `m::Float64`          mass of S2 to S8 [kg m-2]
     """
-    function _sulfur_column(atmos::atmosphere.Atmos_t)::Float64
-        return atmos.gas_vmr["S2"][end] * atmos.gas_dat["S2"].mmw / atmos.layer_μ[end] *
-                    atmos.p_boa / atmos.grav_surf
+    function _sulfur_column(atmos::atmosphere.Atmos_t, p_gas::Dict{String,Float64}, p_S::Float64)::Float64
+        p_S > 0 || return 0.0
+        others = [g for g in atmos.gas_names if g != "S2"]
+        weight = p_S / sulfur.sulfur_split(atmos.tmp_surf, p_S, 1.0)[1] * atmos.gas_dat["S2"].mmw
+        w_others = sum(g -> p_gas[g] * atmos.gas_dat[g].mmw, others; init=0.0)
+        p_tot = p_S + sum(g -> p_gas[g], others; init=0.0)
+        return weight / (weight + w_others) * p_tot / atmos.grav_surf
+    end
+
+    """
+    **Largest sulfur pressure of a column that holds no more than a given mass of sulfur.**
+
+    Arguments:
+    - `atmos::Atmos_t`      the atmosphere struct instance to be used.
+    - `p_gas::Dict`         partial pressures at the surface [Pa]; `S2` is the upper limit
+    - `m_max::Float64`      mass of sulfur in the gas and the ocean [kg m-2]
+
+    Returns:
+    - `p_S::Float64`        pressure of S2 to S8 together [Pa]
+    """
+    function _limit_sulfur(atmos::atmosphere.Atmos_t, p_gas::Dict{String,Float64}, m_max::Float64)::Float64
+        lo, hi = 0.0, p_gas["S2"]
+        _sulfur_column(atmos, p_gas, hi) <= m_max && return hi
+        for _ in 1:60
+            mid = (lo + hi) / 2
+            _sulfur_column(atmos, p_gas, mid) > m_max ? (hi = mid) : (lo = mid)
+        end
+        return lo
     end
 
     """
@@ -180,11 +207,11 @@ module chemistry
         end
 
         # Sulfur vapour is 1 gas here, with the pressure of S2 to S8 together
-        p_sat::Float64 = 0.0
-        m_S_ini::Float64 = 0.0
+        m_S::Float64 = 0.0          # mass of sulfur in the gas and the ocean [kg m-2]
+        sulfur_moves::Bool = false  # sulfur condenses or evaporates
         if atmos.sulfur_vapour
             p_gas["S2"] = sulfur.sulfur_pressure(atmos.tmp_surf, p_gas["S2"])
-            m_S_ini = _sulfur_column(atmos)
+            m_S = _sulfur_column(atmos, p_gas, p_gas["S2"]) + atmos.ocean_ini["S2"]
         end
 
         # For each condensable volatile...
@@ -210,6 +237,7 @@ module chemistry
                 # Calculate partial pressure and saturation pressure for this condensable
                 #     Work out amount of sub(+) or super(-) saturation
                 if atmos.sulfur_vapour && (c == "S2")
+                    # from the atoms of the saturated vapour, which hold the numerical rise near T_crit
                     p_sat = sulfur.sulfur_pressure(atmos.tmp_surf, sulfur.sulfur_saturation(atmos.tmp_surf)[1])
                 else
                     p_sat = species.get_Psat(atmos.gas_dat[c], atmos.tmp_surf)
@@ -226,6 +254,9 @@ module chemistry
 
                 # Sub-saturated at the surface...
                 #     work out change in partial pressure based on initial reservoir amount
+                elseif atmos.sulfur_vapour && (c == "S2")
+                    # to saturation; `_limit_sulfur` below takes back what the ocean does not hold
+                    dp *= atmos.ocean_ini[c] > 0
                 else
                     dp = min(dp, atmos.ocean_ini[c] * atmos.grav_surf / (atmos.gas_dat[c].mmw/μ_true))
                     @debug @sprintf("            %s sub-saturated, partial pressure += %+.3e bar", c, dp/1e5)
@@ -233,6 +264,7 @@ module chemistry
 
                 # Record that at least one component has as changed
                 any_changed = true
+                sulfur_moves |= atmos.sulfur_vapour && (c == "S2") && (dp != 0)
             end
 
             # Reduce or increase total pressure and partial pressure
@@ -249,6 +281,13 @@ module chemistry
             return any_changed
         end
 
+        # The gas takes no more sulfur than the gas and the ocean of the start hold
+        if sulfur_moves
+            p_S::Float64 = _limit_sulfur(atmos, p_gas, m_S)
+            atmos.p_boa += p_S - p_gas["S2"]
+            p_gas["S2"] = p_S
+        end
+
         # Do now allow p_boa to become smaller than p_toa
         if atmos.p_boa < atmos.p_toa * atmosphere.PRESSURE_RATIO_MIN
             @warn @sprintf("Surface pressure too low! Calculated %.3f bar",atmos.p_boa/1e5)
@@ -258,10 +297,10 @@ module chemistry
         # Recalculate VMRs from partial pressures (dalton's law)
         #     Sets to well-mixed composition
         p_tot::Float64 = atmos.p_boa
-        if (m_S_ini > 0) || (atmos.sulfur_vapour && (p_gas["S2"] > 0))
+        if atmos.sulfur_vapour && (m_S > 0)
             # pressure of the sulfur atoms as S2; round-off can remove the last vapour of a frozen gas
-            p_S = max(p_gas["S2"], SMALLFLOAT)
-            p_gas["S2"] = p_S / sulfur.sulfur_split(atmos.tmp_surf, p_S, 1.0)[1]
+            p_gas["S2"] = max(p_gas["S2"], SMALLFLOAT)
+            p_gas["S2"] /= sulfur.sulfur_split(atmos.tmp_surf, p_gas["S2"], 1.0)[1]
             p_tot = sum(values(p_gas))
         end
         for gas in atmos.gas_names
@@ -275,9 +314,11 @@ module chemistry
         # Calculate new values for layer properties
         atmosphere.calc_layer_props!(atmos)
 
-        # The sulfur that left the gas is in the ocean
-        if atmos.sulfur_vapour
-            atmos.ocean_tot["S2"] = max(0.0, atmos.ocean_ini["S2"] + m_S_ini - _sulfur_column(atmos))
+        # The ocean holds the sulfur that is not in the gas
+        if sulfur_moves
+            m_gas::Float64 = atmos.gas_vmr["S2"][end] * atmos.gas_dat["S2"].mmw / atmos.layer_μ[end] *
+                                atmos.p_boa / atmos.grav_surf
+            atmos.ocean_tot["S2"] = max(0.0, m_S - m_gas)
         end
 
         return any_changed
@@ -345,7 +386,9 @@ module chemistry
                 if atmos.sulfur_vapour
                     n_last = n_true
                     n_true = sulfur.sulfur_split(atmos.tmp[i], atmos.p[i], atmos.gas_vmr["S2"][i])[1]
-                    last_pass = (pass == n_pass) || ((pass > 1) && isapprox(n_true, n_last; rtol=1e-7))
+                    same = (pass > 1) && isapprox(n_true, n_last; rtol=1e-7)
+                    last_pass = same || (pass == n_pass)
+                    last_pass && !same && @warn "Moles of sulfur vapour did not converge (level $i)"
                     copy!(maxvmr, maxvmr_0)
                     for g in atmos.gas_names
                         atmos.gas_vmr[g][i]    = vmr_0[g]
@@ -413,10 +456,6 @@ module chemistry
 
                 last_pass && break
             end # end passes
-
-            if atmos.sulfur_vapour && !isapprox(n_true, n_last; rtol=1e-7)
-                @warn "Moles of sulfur vapour did not converge (level $i)"
-            end
 
         end # end i levels
 

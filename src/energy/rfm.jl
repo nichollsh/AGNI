@@ -17,6 +17,7 @@ module rfm
     # Local files
     import ..atmosphere
     import ..paths
+    import ..sulfur
 
     # Species supported by RFM (https://eodg.atm.ox.ac.uk/RFM/rfm_spec.html#gaslist)
     const RFM_GASES::Array{String} = [
@@ -95,15 +96,25 @@ module rfm
         end
 
 
+        # moles of true gas and share of S2 in the sulfur vapour, at the T and P of each level
+        n_arr = ones(Float64, atmos.nlev_l)
+        s_arr = ones(Float64, atmos.nlev_l)
+        if atmos.sulfur_vapour
+            x_S = vcat(atmos.gas_vmr["S2"][1], atmos.gas_vmr["S2"])
+            split_l = reverse(sulfur.sulfur_split.(atmos.tmpl, atmos.pl, x_S))
+            n_arr, s_arr = getindex.(split_l, 1), getindex.(split_l, 2)
+        end
+
         # gases
         for g in atmos.gas_names
 
-            # get mixing ratio in the true gas and extend; of the sulfur vapour, only S2 has lines
-            x_arr = reverse(atmos.gas_vmr[g] ./ atmos.layer_n)
-            if g == "S2"
-                x_arr .*= reverse(atmos.layer_S2)
-            end
+            # get mixing ratio and extend, then for the true gas; of the sulfur vapour, only S2 has lines
+            x_arr = reverse(atmos.gas_vmr[g])
             push!(x_arr, x_arr[end])
+            x_arr ./= n_arr
+            if g == "S2"
+                x_arr .*= s_arr
+            end
 
             # clamp range
             clamp!(x_arr, 0.0, 1.0)
