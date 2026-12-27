@@ -29,7 +29,7 @@ AGNI supports checking against either criterion, selected via the `physics.conve
 ```math
 \nabla_\text{ad} = \frac{p}{T \, \rho \, c_{pm}}
 ```
-where $\rho$ is evaluated from the real-gas equation of state (see [Gas densities](@ref)) rather than the ideal-gas law.
+where $\rho$ is evaluated from the real-gas equation of state (see [Gas densities](@ref)) rather than the ideal-gas law. With `physics.sulfur_vapour = true`, the gradient also takes the factor $\delta$ of [Sulfur vapour S2 to S8](@ref).
 
 Below a minimum pressure (`CONVECT_MIN_PRESSURE`, $10^{-9}$ bar by default), the convective stability check is skipped entirely and the column is assumed radiative; this avoids evaluating the criterion in the numerically ill-conditioned uppermost layers of the model, where pressures and densities become vanishingly small.
 

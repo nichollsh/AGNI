@@ -95,7 +95,37 @@ This is a fit within 0.07% to the reaction 2 S(l) = S$_2$(g) in the JANAF tables
 
 Condensation must not end abruptly at the critical point. At 1313 K the curve is at 95 bar. A layer with more S$_2$ than this would keep all of it just above 1313 K and lose the excess just below. A column that cools past this point can have no steady state in between, and the solver then does not converge. AGNI therefore fades out the condensation of S$_2$: between 1263 K and 1313 K, the saturation pressure rises from 67 bar to 10000 bar, with $\ln p^\text{sat}$ linear in $T$. S$_2$ rain can evaporate only in layers colder than 1263 K. A hotter layer that does not condense S$_2$ itself removes the rain, as layers above the critical point do for other gases. This is a numerical rule, not a measured property of sulfur.
 
-The curve treats S$_2$ as the only sulfur gas and as an ideal gas. Real sulfur vapour also holds S$_3$ to S$_8$, which AGNI does not form from S$_2$ when it calculates condensation. S$_2$ is only 3% of the saturated vapour at 718 K and 60% at 1273 K [rau_vapour_1973](@citep), so the model places the base of a sulfur cloud at too high a temperature. The S$_2$ data hold no latent heat, so the condensation of S$_2$ releases no heat in AGNI.
+The curve treats S$_2$ as the only sulfur gas and as an ideal gas. Real sulfur vapour also holds S$_3$ to S$_8$. S$_2$ is only 3% of the saturated vapour at 718 K and 60% at 1273 K [rau_vapour_1973](@citep), so the curve of S$_2$ alone places the base of a sulfur cloud at too high a temperature. The option `sulfur_vapour` replaces this curve by one for the whole vapour (see [Sulfur vapour S2 to S8](@ref)). The S$_2$ data hold no latent heat, so the condensation of S$_2$ releases no heat in AGNI.
+
+## Sulfur vapour S2 to S8
+
+Sulfur gas is a mixture of the molecules S$_2$ to S$_8$, which react with each other. Hot, thin gas is S$_2$. Cold or dense gas is mostly S$_6$ to S$_8$. With `physics.sulfur_vapour = true`, AGNI calculates this equilibrium in every layer. Without the option, all sulfur gas is S$_2$.
+
+The gas named `S2` then stands for the whole vapour. Its mole fraction $x$ counts all sulfur atoms of the vapour as S$_2$, so $x$ does not change when S$_2$ becomes S$_8$, and it stays constant with height below a sulfur cloud. The equilibrium of $k/2$ S$_2$ = S$_k$ sets the partial pressures
+```math
+p_k = K_k(T) \, p_2^{k/2}, \qquad \sum_{k=2}^{8} \left( 1 + \frac{k}{2} \, \frac{1-x}{x} \right) p_k = p
+```
+The constants $K_k(T)$ come from the heat capacities, enthalpies and entropies of [rau_vapour_1973](@citet). The second equation says that the sulfur molecules and the other gases add up to the total pressure $p$. AGNI solves it for $p_2$ in each layer. With $A = \sum_k (k/2) \, p_k$, the pressure that the same atoms would have as S$_2$, the number of true molecules per molecule of the stored gas is
+```math
+n = \frac{x \, p}{A} \leq 1
+```
+
+The reactions change these quantities:
+
+- **Density and height.** A gas with fewer molecules is denser. Its mean molar mass is $\mu / n$, and the scale height is smaller by the factor $n$. A real-gas mixture keeps its equations of state, and only the volume of the sulfur changes.
+- **Heat capacity.** Warm gas breaks S$_8$ into S$_2$, which takes up heat. The heat capacity holds this heat of reaction.
+- **Adiabat.** With $\delta = 1 + (\partial \ln n / \partial \ln T)_p$, which counts the molecules that form on heating, the dry adiabatic gradient is
+```math
+\nabla_\text{ad} = \delta \, \frac{p}{T \, \rho \, c_p} = \frac{R \, n \, \delta}{C_p}
+```
+  The second form holds for an ideal gas, with the heat capacity $C_p$ per mole of the stored gas. For example, a gas with $x = 0.58$ in N$_2$ at 900 K and 2 bar has $n = 0.74$ and a gradient of 0.07. The same gas with S$_2$ alone has a gradient of 0.24.
+- **Condensation of sulfur.** The vapour over liquid sulfur has the measured total pressure of [peng_sulfur_2001](@citet), times the fugacity coefficient of the vapour from the Peng-Robinson equation, since the gas here is an ideal mixture. Below 389.5 K the pressure falls with the slope of the solid, Eq. 4 of [zahnle_hazes_2016](@citet). Between 1263 K and 1313 K the condensation fades out by the rule above.
+- **Condensation of other gases.** A gas with mole fraction $x_j$ has the partial pressure $x_j \, p / n$, so water condenses at a higher temperature than it would beside S$_2$ alone.
+- **Radiation.** Only the S$_2$ molecules absorb light. No opacity data for S$_3$ to S$_8$ exist in AGNI, so the calculated outgoing flux is an upper limit in the infrared.
+
+The output file holds $n$ as `sulfur_n` and the share of the sulfur atoms that is in S$_2$ as `sulfur_S2`. The variable `mmw` is the true mean molar mass $\mu / n$, and `x_gas` holds the mole fractions $x$ of the stored gas.
+
+**Limits.** The constants are fits to vapour densities at 1273 K and below; hotter gas is an extrapolation. The mixture is ideal: the vapour densities of pure sulfur measured by [rau_vapour_1973](@citet) are up to 13% higher between 5 and 30 atm, and 40% higher at 144 atm. The option needs the Schwarzschild criterion, because the gradient of $\mu / n$ in a rising parcel is that of its surroundings. It cannot run with equilibrium chemistry, which forms its own S$_3$ to S$_8$, or with the latent heat of sulfur.
 
 ## Latent heat
 
