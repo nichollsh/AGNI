@@ -693,24 +693,27 @@ Some more content
     end
 
     # The stellar spectrum goes into a private copy of the spectral file. The original keeps its
-    # content when it is a symlink, is read-only, or is linked from the output path by an older
-    # run, and the copy is the same in all these cases.
+    # content and mode when it is a symlink, is read-only, or is linked from the output path by
+    # an older run, and the copy is the same in all these cases.
     @testset "original_spectral_file_keeps_its_content" begin
         source = joinpath(RES_DIR, "spectral_files", "Proudspire", "32", "Proudspire.sf")
         exts = ("", "_k")
         contents(path) = [read(path*ext) for ext in exts]
         original = contents(source)
 
-        # Set up an atmosphere with a star; `prepare` changes the files of the case beforehand
-        function runtime_file(prepare::Function)
+        # Prepare the files of one case, then set up an atmosphere with a star
+        function runtime_file(case::Symbol)
             tmpdir = mktempdir()
             shared = joinpath(tmpdir, "shared.sf")
             input  = joinpath(tmpdir, "input.sf")
             output = joinpath(mkdir(joinpath(tmpdir, "io")), "runtime.sf")
             for (ext, bytes) in zip(exts, original)
                 write(shared*ext, bytes)
-                prepare(shared*ext, input*ext, output*ext)
+                case == :symlink   && symlink(shared*ext, input*ext)
+                case == :read_only && chmod(shared*ext, 0o444)
+                case == :old_link  && symlink(shared*ext, output*ext)
             end
+            modes = [filemode(shared*ext) for ext in exts]
             spfile = isfile(input) ? input : shared
 
             atmos = AGNI.atmosphere.Atmos_t()
@@ -720,10 +723,12 @@ Some more content
                                     IO_DIR=dirname(output),
                                     real_gas=false, thermo_functions=false)
             @test AGNI.atmosphere.allocate!(atmos, joinpath(RES_DIR, "stellar_spectra", "sun.txt"))
+            @test Bool(atmos.spectrum.Basic.l_present[2])    # block 2 holds the star
             AGNI.atmosphere.deallocate!(atmos)
 
             # The original is intact, and the output is a real file that its owner can write
             @test contents(shared) == original
+            @test [filemode(shared*ext) for ext in exts] == modes
             @test !any(islink(output*ext) for ext in exts)
             @test all(filemode(output*ext) & 0o200 != 0 for ext in exts)
 
@@ -732,14 +737,10 @@ Some more content
             return result
         end
 
-        ordinary = runtime_file((shared, input, output) -> nothing)
-        @test ordinary[1] != original[1]    # the star is in the copy
-
-        @testset "$name" for (name, prepare) in (
-                "symlink"   => (shared, input, output) -> symlink(shared, input),
-                "read_only" => (shared, input, output) -> chmod(shared, 0o444),
-                "old_link"  => (shared, input, output) -> symlink(shared, output))
-            @test runtime_file(prepare) == ordinary
+        ordinary = runtime_file(:ordinary)
+        @test ordinary != original
+        @testset "$case" for case in (:symlink, :read_only, :old_link)
+            @test runtime_file(case) == ordinary
         end
     end
 
