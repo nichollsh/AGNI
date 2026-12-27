@@ -606,6 +606,81 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
 
 
     # -------------
+    # Evaporating rain (mass w per mass of the layer) dilutes each other gas by 1/(1+w)
+    # -------------
+    @testset "sat_aloft_rain_dilutes_other_gases" begin
+        so2   = Dict("SO2"=>0.990, "CO2"=>0.006, "N2"=>0.004)
+        water = Dict("H2O"=>0.7, "CO2"=>0.2, "N2"=>0.1)
+        both  = Dict("H2O"=>0.5, "NH3"=>0.3, "CO2"=>0.15, "N2"=>0.05)
+        flat_radius = 1e11    # so large that gravity does not change with height
+
+        # dx: moles of the first rain gas that evaporate per mole of gas in the first dry layer
+        # x_CO2: mole fraction of CO2 that is left there, if only one gas rains
+        for (mix, condensates, dx, x_CO2) in [
+                    (so2,   ["SO2"],         0.02,  0.006/1.02),  # more than all other gases
+                    (water, ["H2O"],         0.1,   0.2/1.1),
+                    (water, ["H2O"],         1.0,   0.1),
+                    (water, ["H2O"],        10.0,   0.2/11.0),
+                    (both,  ["H2O", "NH3"],  1.0,   nothing),
+                    (both,  ["NH3", "H2O"],  1.0,   nothing),
+                ]
+            @testset "$(join(condensates, ", ")) dx=$dx" begin
+                atmos = atmosphere.Atmos_t()
+                atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, spfile_name,
+                                toa_heating, 1.0, 0.0, theta, 600.0, gravity, flat_radius,
+                                200, 1.0, p_top, mix, "", condensates=condensates,
+                                coldtrap=(dx < 0.5), check_integrity=false)
+                atmosphere.allocate!(atmos,"")
+
+                # Cold cloud above 0.1 bar, and hot dry layers below it. Only without a cold trap
+                #   does each cloud layer rain, which gives enough for dx=1 and more.
+                deep = atmos.p .> 1e4
+                @. atmos.tmp = ifelse(deep, 400.0, 150.0)
+                atmosphere.calc_layer_props!(atmos)
+                mu_dry = atmos.layer_μ[end]
+
+                # Efficiency at which dx moles evaporate in the first dry layer
+                i   = findfirst(deep)
+                gas = atmos.gas_dat[condensates[1]]
+                x_sat = species.get_Psat(gas, 400.0) / atmos.p[i]
+                atmos.evap_efficiency = dx / (x_sat - mix[gas.formula])
+                chemistry._sat_aloft!(atmos)
+                @test isapprox(-atmos.cond_yield[gas.formula][i],
+                                    dx * gas.mmw * atmos.p[i] / (atmos.g[i] * mu_dry); rtol=1e-6)
+                if !isnothing(x_CO2)
+                    @test isapprox(atmos.gas_vmr["CO2"][i], x_CO2; rtol=1e-6)
+                end
+
+                # Mass balance of each gas in each dry layer, relative to the mass before the rain
+                grown = ones(count(deep))
+                gain  = Dict(g => zeros(count(deep)) for g in atmos.gas_names)
+                for c in condensates
+                    w = -atmos.cond_yield[c][deep] .* atmos.g[deep] ./ atmos.p[deep]
+                    @. gain[c] = w * grown
+                    @. grown  *= 1 + w
+                end
+                for g in atmos.gas_names
+                    mmw = atmos.gas_dat[g].mmw
+                    before = mix[g] * mmw / mu_dry
+                    after  = atmos.gas_vmr[g][deep] .* mmw ./ atmos.layer_μ[deep]
+                    @test all(isapprox.(after .* grown, before .+ gain[g]; rtol=1e-6))
+                    @test all(0.0 .< atmos.gas_vmr[g][deep] .< 1.0)
+                end
+                @test all(isapprox.(sum(atmos.gas_vmr[g] for g in atmos.gas_names), 1; atol=1e-12))
+
+                # The rain that is left reaches the ground
+                for c in condensates
+                    rain = sum(atmos.cond_yield[c][.!deep])
+                    @test isapprox(sum(atmos.cond_yield[c]), atmos.cond_accum[c]; atol=1e-9*rain)
+                end
+
+                atmosphere.deallocate!(atmos)
+            end
+        end
+    end
+
+
+    # -------------
     # Test warning for VMR sum deviation in normalise_vmrs!
     # -------------
     @testset "normalise_vmrs_warning" begin
