@@ -517,9 +517,10 @@ module setpt
             for _ in 1:DRY_ADIABAT_MAXITER
                 atmosphere.calc_single_cpkc!(atmos, i)
                 atmosphere.calc_single_density!(atmos, i)
+                atmosphere.calc_single_sulfur!(atmos, i)
 
                 # Evaluate lapse rate dT/dp at this level's own current temperature
-                grad = 1 / (atmos.layer_ρ[i] * atmos.layer_cp[i])
+                grad = atmos.layer_δ[i] / (atmos.layer_ρ[i] * atmos.layer_cp[i])
 
                 # Cell-edge to cell-centre
                 tmp_new = atmos.tmpl[i+1] + grad * (atmos.p[i]-atmos.pl[i+1])
@@ -639,9 +640,9 @@ module setpt
         xgas::Float64 = 0.0
 
         # Return the new temperature (Float) and whether saturated (Bool)
-        function _tdew(tmp::Float64,pgas::Float64)::Tuple
+        function _tdew(tmp::Float64,p::Float64,i::Int64)::Tuple
             # Tiny partial pressure
-            if pgas < SMALLFLOAT
+            if p*xgas < SMALLFLOAT
                 return (tmp, false)
             end
 
@@ -651,7 +652,7 @@ module setpt
             end
 
             # Otherwise...
-            Tdew = species.get_Tdew(atmos.gas_dat[gas], pgas)
+            Tdew = atmosphere.dew_temperature(atmos, gas, p, i)
             if tmp <= Tdew + dTdew
                 return (Tdew - dTdew, true)
             else
@@ -667,11 +668,11 @@ module setpt
 
             # Cell-centres
             if i <= atmos.nlev_c
-                (atmos.tmp[i], atmos.gas_sat[gas][i]) = _tdew(atmos.tmp[i], atmos.p[i]*xgas)
+                (atmos.tmp[i], atmos.gas_sat[gas][i]) = _tdew(atmos.tmp[i], atmos.p[i], i)
             end
 
             # Cell-edges
-            atmos.tmpl[i] = _tdew(atmos.tmpl[i], atmos.pl[i]*xgas)[1]
+            atmos.tmpl[i] = _tdew(atmos.tmpl[i], atmos.pl[i], min(i,atmos.nlev_c))[1]
         end
         atmos.tmp_surf = atmos.tmpl[end]
 

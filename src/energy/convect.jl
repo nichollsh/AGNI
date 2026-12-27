@@ -34,6 +34,8 @@ module convect
         `∇_ad = dln(T)/dln(P) = (P/T)*(dT/dP) = (P/T)*(1/[ρ c_p])`
     for an ideal gas, this becomes:
         `∇_ad = R / (μ c_p)`
+    With `sulfur_vapour`, both take the factor `δ = 1 + dln(n)/dln(T)` for the change in the number
+    of molecules `n`, and `c_p` holds the heat of the reactions between S2 and S8.
 
     The mixing length is set to asymptotically approach H (for z>>H) or z (for
     z<H) as per Blackadar (1962). Alternatively, it can be set equal to H.
@@ -72,7 +74,7 @@ module convect
         # Work variables
         Hp::Float64 = 0.0; hgt::Float64 = 0.0
         m1::Float64 = 0.0; m2::Float64 = 0.0; mt::Float64 = 0.0
-        mu::Float64 = 0.0; c_p::Float64 = 0.0; rho::Float64 = 0.0
+        mu::Float64 = 0.0; c_p::Float64 = 0.0; rho::Float64 = 0.0; δ::Float64 = 0.0
         ∇_ad::Float64 = 0.0; ∇_pr::Float64 = 0.0; ∇_μ::Float64 = 0.0; staby::Float64 = 0.0
 
 
@@ -97,18 +99,19 @@ module convect
             m2 = m2/mt
 
             # Properties interpolated to layer edge
-            mu   = atmos.layer_μ[i]    * m2 + atmos.layer_μ[i-1]    * m1
+            mu   = atmosphere.true_mmw(atmos, i) * m2 + atmosphere.true_mmw(atmos, i-1) * m1
             c_p  = atmos.layer_cp[i]   * m2 + atmos.layer_cp[i-1]   * m1
             rho  = atmos.layer_ρ[i]    * m2 + atmos.layer_ρ[i-1]    * m1
             Hp   = atmos.layer_Hp[i]   * m2 + atmos.layer_Hp[i-1]   * m1
+            δ    = 1 + (atmos.layer_δ[i]-1) * m2 + (atmos.layer_δ[i-1]-1) * m1
 
             # Dry convective lapse rate
             if atmos.real_gas && CONVECT_REAL_GAS
                 # general solution
-                ∇_ad = atmos.pl[i] / (atmos.tmpl[i] * rho * c_p)
+                ∇_ad = δ * atmos.pl[i] / (atmos.tmpl[i] * rho * c_p)
             else
                 # ideal gas solution
-                ∇_ad = (phys.R_gas / mu) / c_p
+                ∇_ad = δ * (phys.R_gas / mu) / c_p
             end
 
             # Calculate lapse rate deviation from stability

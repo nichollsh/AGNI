@@ -65,7 +65,7 @@ module energy
 
         # TKE scheme for this 1D case
         # transports energy from the surface to the bottom node
-        atmos.flux_sens = atmos.layer_cp[end]*atmos.layer_μ[end]*
+        atmos.flux_sens = atmos.layer_cp[end]*atmosphere.true_mmw(atmos, atmos.nlev_c)*
                             atmos.p[end]/(phys.R_gas*atmos.tmp[end]) *
                             atmos.C_d * atmos.surf_windspeed *
                             (atmos.tmp_surf-atmos.tmp[end])
@@ -230,6 +230,12 @@ module energy
         # Check if there are no condensates enabled
         if !atmos.condense_any
             return true
+        end
+
+        # The curve of S2 holds the heat of S8 to S2, which `layer_cp` already counts
+        if atmos.sulfur_vapour && ("S2" in atmos.condensates)
+            @error "The option sulfur_vapour does not support the latent heat of sulfur"
+            return false
         end
 
         fill!(atmos.flux_l, 0.0)
