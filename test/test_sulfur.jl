@@ -432,6 +432,16 @@ end
         i = first(wetted)   # the highest dry layer gets more rain than it can hold
         @test isapprox(wet.gas_vmr["S2"][i], sulfur.sulfur_max_vmr(wet.tmp[i], wet.p[i]); rtol=1e-6)
         @test wet.gas_vmr["S2"][i] > on.gas_vmr["S2"][i]
+
+        # sulfur rain evaporates in a dry layer at 1250 K, but not above 1263 K, where the
+        #    condensation of sulfur fades out
+        for (T_low, evaporates) in ((1250.0, true), (1280.0, false))
+            hot = sulfur_column(condensates=["S2"], p_surf=100.0, nlev=60, evap_efficiency=1.0)
+            @. hot.tmp = ifelse(hot.p < 0.5 * hot.p_boa, 600.0, T_low)
+            chemistry.calc_composition!(hot, false, false, true)
+            @test any(hot.cond_yield["S2"] .> 0)
+            @test any(hot.cond_yield["S2"][hot.tmp .> 1000.0] .< 0) == evaporates
+        end
     end
 
     # -------------
