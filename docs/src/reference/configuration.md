@@ -148,6 +148,7 @@ Parameters that describe how the model should treat the physics.
 | `grey_lw`         | Grey opacity [m2/kg] of longwave (thermal) radiation. Used when `input_sf="greygas"`. |
 | `grey_sw`         | Grey opacity [m2/kg] of shortwave (stellar) radiation. Used when `input_sf="greygas"`. |
 | `real_gas      `  | Use real-gas equation(s) of state where possible (true/false). |
+| `sulfur_vapour `  | Form S$_3$ to S$_8$ in equilibrium with S$_2$ (true/false, default false); see [Sulfur vapour S2 to S8](@ref). Not with `chemistry`, `latent_heat` or the Ledoux criterion. |
 | `thermo_funct  `  | Use temperature-dependent thermodynamic properties (true/false). |
 | `sensible_heat `  | Include turbulent sensible heat transport at the surface (true/false). |
 | `conduction    `  | Include thermal conductive heat transport (true/false). |

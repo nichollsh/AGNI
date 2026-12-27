@@ -261,6 +261,7 @@ module AGNI
         metallicities::Dict{String, Float64}= Dict{String, Float64}()
         transparent::Bool                   = false
         real_gas::Bool                      = atmosphere.CFG_real_gas
+        sulfur_vapour::Bool                 = atmosphere.CFG_sulfur_vapour
 
         # transparent atmosphere?
         if haskey(cfg["composition"], "transparent")
@@ -291,6 +292,9 @@ module AGNI
             end
             if haskey(cfg["physics"], "demixing")
                 demixing = Bool(cfg["physics"]["demixing"])
+            end
+            if haskey(cfg["physics"], "sulfur_vapour")
+                sulfur_vapour = Bool(cfg["physics"]["sulfur_vapour"])
             end
 
             comp_set_by::Int64 = 0
@@ -461,6 +465,12 @@ module AGNI
             return false
         end
 
+        #    sulfur vapour
+        if sulfur_vapour && (chem || incl_latent)
+            @error "Config: sulfur_vapour excludes chemistry and latent_heat, which count the reactions of sulfur themselves"
+            return false
+        end
+
         # Read OPTIONAL configuration options from dict
         #     sensible heat at the surface
         roughness::Float64 = atmosphere.CFG_surf_roughness
@@ -569,6 +579,7 @@ module AGNI
                                 load_all_opacities = load_all_opacities,
                                 real_gas          = real_gas,
                                 demixing          = demixing,
+                                sulfur_vapour     = sulfur_vapour,
                                 thermo_functions  = cfg["physics"]["thermo_funct"],
                                 use_all_vols      = use_all_vols,
                                 use_all_gases     = use_all_gases,

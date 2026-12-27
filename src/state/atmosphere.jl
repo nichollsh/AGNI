@@ -27,6 +27,7 @@ module atmosphere
     import ..consts: UNSET_STR, AGNI_VERSION, SOCVER_minimum, SMALLFLOAT, R_earth, BIGFLOAT
     import ..formulae
     import ..species
+    import ..sulfur
     import ..density
     import ..aerosol_optics
 
@@ -73,6 +74,7 @@ module atmosphere
     const CFG_aerosol_r::Float64        = 1e-7 # typically ~100 nm
     const CFG_real_gas::Bool            = true
     const CFG_demixing::Bool            = false
+    const CFG_sulfur_vapour::Bool       = false
     const CFG_chem::Bool                = false
     const CFG_thermo_functions::Bool    = true
     const CFG_use_all_gases::Bool       = false
@@ -291,6 +293,10 @@ module atmosphere
         layer_cp::Array{Float64,1}          # heat capacity at const-p [J K-1 kg-1]
         layer_kc::Array{Float64,1}          # thermal conductivity at const-p [W m-1 K-1]
         layer_Hp::Array{Float64,1}          # pressure scale height [m]
+        sulfur_vapour::Bool                 # S2 stands for S2 to S8 in chemical equilibrium
+        layer_n::Array{Float64,1}           # moles of true gas per mole of the stored gas, 1 without `sulfur_vapour`
+        layer_δ::Array{Float64,1}           # 1 + dln(layer_n)/dln(T) at constant pressure
+        layer_S2::Array{Float64,1}          # share of the sulfur atoms of the gas `S2` that is in S2
         layer_thick::Array{Float64,1}       # geometrical thickness [m]
         layer_isbound::Array{Bool,1}        # is this layer strongly bound by gravity?
 
@@ -706,6 +712,7 @@ module atmosphere
     - `evap_efficiency::Float64`        re-evaporatione efficiency compared to saturating amount
     - `coldtrap::Bool`                  keep the cold-trapping effect of condensation on gas mixing ratios
     - `real_gas::Bool`                  use real gas EOS where possible
+    - `sulfur_vapour::Bool`             S2 stands for S2 to S8 in chemical equilibrium
     - `thermo_functions::Bool`          use temperature-dependent thermodynamic properties
     - `use_all_gases::Bool`             store information on all supported gases, incl those not provided in cfg
     - `use_all_vols::Bool`              store information on all supported VOLATILE gases, neglecting rock vapours
@@ -794,6 +801,7 @@ module atmosphere
 
                     coldtrap::Bool =            CFG_coldtrap,
                     real_gas::Bool =            CFG_real_gas,
+                    sulfur_vapour::Bool =       CFG_sulfur_vapour,
                     demixing::Bool =            CFG_demixing,
                     thermo_functions::Bool =    CFG_thermo_functions,
                     use_all_gases::Bool =       CFG_use_all_gases,
@@ -991,6 +999,7 @@ module atmosphere
 
         atmos.demixing      = demixing
         atmos.real_gas      =   real_gas
+        atmos.sulfur_vapour =   sulfur_vapour
         atmos.thermo_funct  =   thermo_functions
         atmos.coldtrap      =   coldtrap
 
@@ -1054,6 +1063,13 @@ module atmosphere
             @error "    Valid options:"
             @error "        's' = Schwarzschild criterion (neglects composition gradients)"
             @error "        'l' = Ledoux criterion (accounts for mean molecular weight gradients)"
+            return false
+        end
+
+        # At constant composition a rising parcel reacts as its surroundings do, so the
+        #    gradient of the true molar mass is not the gradient of the Ledoux criterion
+        if atmos.sulfur_vapour && (atmos.mlt_criterion == 'l')
+            @error "The option sulfur_vapour requires the Schwarzschild criterion"
             return false
         end
 
@@ -1172,6 +1188,9 @@ module atmosphere
         atmos.layer_cp      = ones(Float64, atmos.nlev_c)
         atmos.layer_kc      = ones(Float64, atmos.nlev_c)
         atmos.layer_Hp      = ones(Float64, atmos.nlev_c)
+        atmos.layer_n       = ones(Float64, atmos.nlev_c)
+        atmos.layer_δ       = ones(Float64, atmos.nlev_c)
+        atmos.layer_S2      = ones(Float64, atmos.nlev_c)
 
         # Initialise cloud arrays
         atmos.cloud_arr_r   = zeros(Float64, atmos.nlev_c)
@@ -1482,6 +1501,16 @@ module atmosphere
                 @error "    Try downloading them again and/or updating AGNI."
                 return false
             end
+        end
+
+        # Sulfur vapour is stored as S2 only, and without S2 the option has no effect
+        atmos.sulfur_vapour = atmos.sulfur_vapour && ("S2" in atmos.gas_names)
+        if atmos.sulfur_vapour
+            if any(g in atmos.gas_names for g in ("S3","S4","S5","S6","S7","S8"))
+                @error "The option sulfur_vapour takes all sulfur vapour as S2. Remove S3 to S8 from the gases."
+                return false
+            end
+            @info "Sulfur vapour S2 to S8 in equilibrium. S3 to S8 have no opacity, so the outgoing flux is an upper limit."
         end
 
         # store condensates
@@ -2763,6 +2792,11 @@ module atmosphere
         # Set density at each level
         calc_profile_density!(atmos)
 
+        # Add the effect of the molecules S3 to S8 on density and heat capacity
+        for i in 1:atmos.nlev_c
+            calc_single_sulfur!(atmos, i)
+        end
+
         # Perform hydrostatic integration
         ok = ok && calc_profile_radius!(atmos)
 
@@ -3185,6 +3219,72 @@ module atmosphere
         return nothing
     end
 
+    """
+    **Correct a single layer for the reactions between S2 and S8.**
+
+    Sets the moles of true gas per mole of the stored gas and its temperature derivative, and
+    the share of S2. The heat capacity of the gas S2 is replaced by that of the
+    reacting vapour, and the volume of the sulfur follows its number of molecules.
+
+    Call this once after `calc_single_cpkc!` and `calc_single_density!`, which it corrects.
+    It changes nothing without the option `sulfur_vapour` and in a layer without sulfur.
+
+    Arguments:
+    - `atmos::Atmos_t`      the atmosphere struct instance to be used.
+    - `idx::Int64`          index of the layer
+    """
+    function calc_single_sulfur!(atmos::atmosphere.Atmos_t, idx::Int64)
+        atmos.sulfur_vapour || return nothing
+
+        x::Float64 = atmos.gas_vmr["S2"][idx]
+        T::Float64 = atmos.tmp[idx]
+        n, share, δ, C_S = sulfur.sulfur_split(T, atmos.p[idx], x)
+        atmos.layer_n[idx], atmos.layer_S2[idx], atmos.layer_δ[idx] = n, share, δ
+        x > 0.0 || return nothing
+
+        S2 = atmos.gas_dat["S2"]
+        atmos.layer_cp[idx] += (C_S - x * S2.mmw * species.get_Cp(S2, T)) / atmos.layer_μ[idx]
+        atmos.layer_ρ[idx] = 1 / (1 / atmos.layer_ρ[idx] +
+                                    (n - 1) * phys.R_gas * T / (atmos.p[idx] * atmos.layer_μ[idx]))
+        return nothing
+    end
+
+    """
+    **Mean molar mass of the true gas in a layer.**
+
+    `layer_μ` is the mass of 1 mole of the stored gas, in which all sulfur vapour is S2.
+
+    Arguments:
+    - `atmos::Atmos_t`      the atmosphere struct instance to be used.
+    - `idx::Int64`          index of the layer
+
+    Returns:
+    - `mmw::Float64`        mean molar mass [kg mol-1]
+    """
+    function true_mmw(atmos::atmosphere.Atmos_t, idx::Int64)::Float64
+        return atmos.layer_μ[idx] / atmos.layer_n[idx]
+    end
+
+    """
+    **Temperature at which a gas begins to condense in the composition of a layer.**
+
+    Arguments:
+    - `atmos::Atmos_t`      the atmosphere struct instance to be used.
+    - `gas::String`         name of the gas
+    - `p::Float64`          total pressure [Pa]
+    - `idx::Int64`          index of the layer
+
+    Returns:
+    - `Tdew::Float64`       dew temperature [K]
+    """
+    function dew_temperature(atmos::atmosphere.Atmos_t, gas::String, p::Float64, idx::Int64)::Float64
+        x::Float64 = atmos.gas_vmr[gas][idx]
+        if atmos.sulfur_vapour && (gas == "S2")
+            return sulfur.sulfur_dew_temperature(p, x)
+        end
+        return species.get_Tdew(atmos.gas_dat[gas], p * x / atmos.layer_n[idx])
+    end
+
         """
     **Calculate the scale height for all layers.**
 
@@ -3213,7 +3313,7 @@ module atmosphere
         if atmos.real_gas
             atmos.layer_Hp[idx] = atmos.p[idx] / (atmos.layer_ρ[idx] * atmos.g[idx])
         else
-            atmos.layer_Hp[idx] = phys.R_gas * atmos.tmp[idx] / (atmos.layer_μ[idx] * atmos.g[idx])
+            atmos.layer_Hp[idx] = phys.R_gas * atmos.tmp[idx] / (true_mmw(atmos, idx) * atmos.g[idx])
         end
         return nothing
     end
@@ -3793,11 +3893,11 @@ module atmosphere
 
         # get the observed layer properties
         if idx > atmos.nlev_c
-            atmos.transspec_μ = atmos.layer_μ[end]
+            atmos.transspec_μ = true_mmw(atmos, atmos.nlev_c)
         elseif idx > 1
-            atmos.transspec_μ = 0.5 * (atmos.layer_μ[idx] + atmos.layer_μ[idx-1])
+            atmos.transspec_μ = 0.5 * (true_mmw(atmos, idx) + true_mmw(atmos, idx-1))
         else
-            atmos.transspec_μ = atmos.layer_μ[idx]
+            atmos.transspec_μ = true_mmw(atmos, idx)
         end
 
         # get mass of whole atmosphere

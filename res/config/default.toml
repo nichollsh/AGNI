@@ -68,6 +68,7 @@ title = "Default"                       # Name for this configuration file
     grey_lw         = 1e-4                      # Grey longwave opacity, used when `input_sf="greygas"`
     grey_sw         = 1e-5                      # Grey shortwave opacity, used when `input_sf="greygas"`
     real_gas        = true                      # Use real gas equation of state where possible?
+    sulfur_vapour   = false                     # Form S3 to S8 in equilibrium with S2?
     thermo_funct    = true                      # Use temperature-dependent thermodynamic properties?
     sensible_heat   = false                     # Include sensible heat transport at the surface?
     conduction      = true                      # Include thermal conductive heat transport?
