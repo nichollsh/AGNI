@@ -540,11 +540,15 @@ end
         end
     end
 
-    # the latent heat of water does not count the reactions of sulfur
+    # the latent heat of water does not count the reactions of sulfur, so a rainy column has it
     wet = _sulfur_cfg(; sulfur_vapour=true, latent_heat=true, rainout=true)
-    wet["composition"]["vmr_dict"] = Dict("S2" => 0.3, "H2O" => 0.7)
-    wet["composition"]["condensates"] = ["H2O"]
+    merge!(wet["composition"], Dict("vmr_dict" => Dict("S2" => 0.3, "H2O" => 0.7), "condensates" => ["H2O"], "p_surf" => 1.2345678))
+    wet["planet"]["tmp_surf"] = 350.0
+    wet["execution"]["initial_state"] = Any["dry"]
     @test AGNI.run_from_config(wet)
+    Dataset(joinpath(wet["files"]["output_dir"], "atm.nc"), "r") do ds
+        @test maximum(ds["fl_latent"][:]) > 1.0
+    end
 
     # partial pressures as an input would need the split into S2 to S8
     pressures = _sulfur_cfg(; sulfur_vapour=true)
