@@ -670,8 +670,11 @@ module spectrum
             @warn "Not enough disk space to copy spectral file"
             return false
         end
-        cp(orig_file,      outp_file;      force=true)
-        cp(orig_file*"_k", outp_file*"_k"; force=true)
+        # The copies are real files with write permission, because prep_spec edits them
+        for ext in ("", "_k")
+            cp(orig_file*ext, outp_file*ext; force=true, follow_symlinks=true)
+            chmod(outp_file*ext, filemode(outp_file*ext) | 0o200)
+        end
 
         # Count number of gaseous absorbers in file, for later use
         num_gases = count_gases(outp_file)
