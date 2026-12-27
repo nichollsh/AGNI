@@ -232,8 +232,7 @@ module energy
             return true
         end
 
-        # The curve of S2 holds the heat of S8 to S2, which `layer_cp` already counts
-        if atmos.sulfur_vapour && ("S2" in atmos.condensates)
+        if atmosphere.sulfur_condenses(atmos)
             @error "The option sulfur_vapour does not support the latent heat of sulfur"
             return false
         end

@@ -157,8 +157,7 @@ module solve_prescribed
             _olrfunc!(T_surf)
         end
 
-        # With condensable sulfur vapour, the latent heat of S2 would count its reactions twice
-        latent::Bool = !(atmos.sulfur_vapour && ("S2" in atmos.condensates))
+        latent::Bool = !atmosphere.sulfur_condenses(atmos)
         latent || @warn "The latent heat is off, because sulfur_vapour does not support that of S2"
 
         # calc LW contribution function

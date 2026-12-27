@@ -3265,9 +3265,26 @@ module atmosphere
     end
 
     """
+    **Whether the gas holds sulfur vapour that can condense.**
+
+    AGNI then calculates no latent heat of S2: its saturation curve holds the heat of the reactions
+    from S8 to S2, which `layer_cp` already counts.
+
+    Arguments:
+    - `atmos::Atmos_t`      the atmosphere struct instance to be used.
+
+    Returns:
+    - `condenses::Bool`     true with `sulfur_vapour`, S2 in the condensates and sulfur in the gas
+    """
+    function sulfur_condenses(atmos::atmosphere.Atmos_t)::Bool
+        return atmos.sulfur_vapour && ("S2" in atmos.condensates) && any(>(0), atmos.gas_vmr["S2"])
+    end
+
+    """
     **Temperature at which a gas begins to condense in the composition of a layer.**
 
-    With `sulfur_vapour` it is within 1 step of the saturation table of the gas; S2 has no table.
+    With `sulfur_vapour`, the dew temperature of S2 comes from the saturation of S2 to S8 together.
+    That of another gas is exact to 1 step of its saturation table.
 
     Arguments:
     - `atmos::Atmos_t`      the atmosphere struct instance to be used.
