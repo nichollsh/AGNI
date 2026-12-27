@@ -18,9 +18,9 @@ module sulfur
 
     # Local files
     import ..consts: R_gas
-    import ..species: TMP_FADE_S2
+    import ..species: TMP_FADE_S2, TMP_CRIT_S2, LOGP_CRIT_S2
 
-    const HALF::NTuple{7,Float64} = (1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0) # k/2 for S2 to S8
+    const N_S2::NTuple{7,Float64} = (1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0) # k/2: moles of S2 that make 1 mole of S2 to S8
 
     # Rau et al. (1973) at 1 atm: Cp = a + b T + c / T^2 [J K-1 mol-1] from Table 1,
     #    enthalpy [J mol-1] and entropy [J K-1 mol-1] at 298.15 K from Table 2
@@ -35,11 +35,9 @@ module sulfur
     const TMP_MIN::Float64 = 200.0  # below this the fits lose their meaning, and all vapour is S8 [K]
 
     # Vapour pressure of sulfur
-    const TMP_CRIT::Float64 = 1313.0            # critical temperature [K], Peng & Zhao (2001)
     const PRS_CRIT::Float64 = 179.7 * P_REF     # critical pressure [Pa], Peng & Zhao (2001)
     const TMP_SOLID::Float64 = 389.5            # sulfur is solid below this temperature [K]
     const SLOPE_SOLID::Float64 = 11800.0        # slope of ln p of the solid [K], Zahnle et al. (2016) Eq. 4
-    const LOGA_CRIT::Float64 = 9.0              # log10 of the S2-equivalent pressure [Pa] at `TMP_CRIT`, as in `species.fade_sat_S2!`
 
     """
     **Heat capacity, enthalpy, and equilibrium constant of S2 to S8.**
@@ -57,7 +55,7 @@ module sulfur
         h  = @. RAU_H + RAU_A * (T - T_REF) + RAU_B / 2 * (T^2 - T_REF^2) - RAU_C * (1/T - 1/T_REF)
         s  = @. RAU_S + RAU_A * log(T / T_REF) + RAU_B * (T - T_REF) - RAU_C / 2 * (1/T^2 - 1/T_REF^2)
         g  = @. h - T * s
-        lnK = @. (HALF * g[1] - g) / (R_gas * T) + (1 - HALF) * log(P_REF)
+        lnK = @. (N_S2 * g[1] - g) / (R_gas * T) + (1 - N_S2) * log(P_REF)
         return (cp, h, lnK)
     end
 
@@ -78,14 +76,14 @@ module sulfur
         lnw = @. lnK + log(w)
         y::Float64 = log(P) # ln(p_2)
         for _ in 1:60
-            q = @. lnw + HALF * y
+            q = @. lnw + N_S2 * y
             q_max = maximum(q)
             e = @. exp(q - q_max)
-            dy = (q_max + log(sum(e)) - log(P)) * sum(e) / sum(HALF .* e)
+            dy = (q_max + log(sum(e)) - log(P)) * sum(e) / sum(N_S2 .* e)
             y -= dy
             abs(dy) < 1e-13 * max(1.0, abs(y)) && break
         end
-        return @. exp(lnK + HALF * y)
+        return @. exp(lnK + N_S2 * y)
     end
 
     """
@@ -110,17 +108,19 @@ module sulfur
         cp, h, lnK = _thermo(T)
 
         # The other gases have (1-x)/x moles per mole of S2 equivalents
-        w = @. 1 + HALF * (1 - x) / x
+        w = @. 1 + N_S2 * (1 - x) / x
         p = _solve_pressures(lnK, w, P)
-        A = sum(HALF .* p)
+        A = sum(N_S2 .* p)
 
-        # s_k = dln(p_k)/dln(T) at constant P and x, from the derivative of the solved sum
-        e = @. (h - HALF * h[1]) / (R_gas * T)
-        s = @. e - HALF * $(sum(w .* p .* e) / sum(w .* p .* HALF))
-        a = sum(HALF .* p .* s) / A
+        # dlnp_k = dln(p_k)/dln(T) at constant P and x, from the derivative of the solved sum
+        Δh = @. (h - N_S2 * h[1]) / (R_gas * T) # heat of the reaction k/2 S2 = S_k, over R T
+        dlnp_2 = -sum(w .* p .* Δh) / sum(w .* p .* N_S2)
+        dlnp = @. Δh + N_S2 * dlnp_2
+        dlnA = sum(N_S2 .* p .* dlnp) / A
 
-        C_S = x / A * (sum(@. p * (cp + h * s / T)) - sum(p .* h) * a / T)
-        return (min(P * x / A, 1.0), p[1] / A, 1 - a, C_S)
+        # C_S = dH/dT with H = x / A * sum(p_k h_k); n = P x / A gives δ = 1 - dln(A)/dln(T)
+        C_S = x / A * (sum(@. p * (cp + h * dlnp / T)) - sum(p .* h) * dlnA / T)
+        return (min(P * x / A, 1.0), p[1] / A, 1 - dlnA, C_S)
     end
 
     """
@@ -135,11 +135,13 @@ module sulfur
     """
     function sulfur_pressure(T::Float64, E::Float64)::Float64
         E <= 0.0 && return 0.0
-        return sum(_solve_pressures(_thermo(max(T, TMP_MIN))[3], HALF, E))
+        return sum(_solve_pressures(_thermo(max(T, TMP_MIN))[3], N_S2, E))
     end
 
     """
-    **Fugacity coefficient of pure saturated sulfur vapour (Peng-Robinson equation).**
+    **Fugacity coefficient of pure saturated sulfur vapour.**
+
+    From the equation of state of Peng & Robinson (1976), https://doi.org/10.1021/i160057a011.
 
     Arguments:
     - `T::Float64`      temperature [K]
@@ -149,8 +151,9 @@ module sulfur
     - `ϕ::Float64`      fugacity coefficient
     """
     function _fugacity_coeff(T::Float64, P::Float64)::Float64
-        T_r, P_r = T / TMP_CRIT, P / PRS_CRIT
-        ω = -1 - log10(_psat_liquid(0.7 * TMP_CRIT) / PRS_CRIT)
+        T_r, P_r = T / TMP_CRIT_S2, P / PRS_CRIT
+        # acentric factor
+        ω = -1 - log10(_psat_liquid(0.7 * TMP_CRIT_S2) / PRS_CRIT)
         α = (1 + (0.37464 + 1.54226ω - 0.26992ω^2) * (1 - sqrt(T_r)))^2
         a = 0.45724α * P_r / T_r^2
         b = 0.07780P_r / T_r
@@ -170,8 +173,8 @@ module sulfur
     **Total vapour pressure over liquid sulfur, Peng & Zhao (2001) Eq. 11 [Pa].**
     """
     function _psat_liquid(T::Float64)::Float64
-        τ = 1 - T / TMP_CRIT
-        return PRS_CRIT * exp((-7.245867τ + 0.187391τ^1.5 + 5.271390τ^3 - 12.128352τ^6) * TMP_CRIT / T)
+        τ = 1 - T / TMP_CRIT_S2
+        return PRS_CRIT * exp((-7.245867τ + 0.187391τ^1.5 + 5.271390τ^3 - 12.128352τ^6) * TMP_CRIT_S2 / T)
     end
 
     """
@@ -185,26 +188,26 @@ module sulfur
     condensation of sulfur fades out as in `species.fade_sat_S2!`. This is a numerical rule.
 
     Arguments:
-    - `T::Float64`      temperature [K], at most `TMP_CRIT`
+    - `T::Float64`      temperature [K], at most `TMP_CRIT_S2`
 
     Returns:
     - `A::Float64`      S2-equivalent pressure of the saturated vapour [Pa]
     - `B::Float64`      true pressure of the saturated vapour [Pa]
     """
     function sulfur_saturation(T::Float64)::NTuple{2,Float64}
-        T = clamp(T, TMP_MIN, TMP_CRIT)
+        T = clamp(T, TMP_MIN, TMP_CRIT_S2)
         T_liq = max(T, TMP_SOLID)
         p_liq = _psat_liquid(T_liq)
         B = p_liq * _fugacity_coeff(T_liq, p_liq) * exp(-SLOPE_SOLID * (1/T - 1/T_liq))
 
         if T > TMP_FADE_S2
             loga = log10(sulfur_saturation(TMP_FADE_S2)[1])
-            loga += (LOGA_CRIT - loga) * (T - TMP_FADE_S2) / (TMP_CRIT - TMP_FADE_S2)
+            loga += (LOGP_CRIT_S2 - loga) * (T - TMP_FADE_S2) / (TMP_CRIT_S2 - TMP_FADE_S2)
             return (10^loga, B)
         end
 
         p = _solve_pressures(_thermo(T)[3], ntuple(_ -> 1.0, 7), B)
-        return (sum(HALF .* p), B)
+        return (sum(N_S2 .* p), B)
     end
 
     """
@@ -220,7 +223,7 @@ module sulfur
     - `x::Float64`      mole fraction, 1 where sulfur does not condense
     """
     function sulfur_max_vmr(T::Float64, P::Float64)::Float64
-        T <= TMP_CRIT || return 1.0
+        T <= TMP_CRIT_S2 || return 1.0
         A, B = sulfur_saturation(T)
         return P > B ? A / (P - B + A) : 1.0
     end
@@ -233,13 +236,13 @@ module sulfur
     - `x::Float64`      mole fraction of S2 in the model gas
 
     Returns:
-    - `T::Float64`      dew temperature [K], between `TMP_MIN` and `TMP_CRIT`
+    - `T::Float64`      dew temperature [K], between `TMP_MIN` and `TMP_CRIT_S2`
     """
     function sulfur_dew_temperature(P::Float64, x::Float64)::Float64
-        lo, hi = TMP_MIN, TMP_CRIT
+        lo, hi = TMP_MIN, TMP_CRIT_S2
         for _ in 1:40
             mid = (lo + hi) / 2
-            sulfur_max_vmr(mid, P) > x ? (hi = mid) : (lo = mid)
+            sulfur_max_vmr(mid, P) >= min(x, 1.0) ? (hi = mid) : (lo = mid)
         end
         return hi
     end

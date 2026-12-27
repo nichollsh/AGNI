@@ -102,9 +102,8 @@ module chemistry
     """
     **Pressure limit of a condensable gas in a layer.**
 
-    A mole fraction of the stored gas times the total pressure gives the pressure that this
-    function limits. A gas with the mole fraction `x` has the true partial pressure `x p / n`. With the option
-    `sulfur_vapour`, the limit of S2 counts the atoms of S2 to S8 over liquid sulfur.
+    Divide by the total pressure to get the largest mole fraction `x` of the stored gas, which has
+    the true partial pressure `x p / n`. With `sulfur_vapour`, S2 counts the atoms of S2 to S8.
 
     Arguments:
     - `atmos::Atmos_t`      the atmosphere struct instance to be used.
@@ -113,7 +112,7 @@ module chemistry
     - `n::Float64`          moles of true gas per mole of the stored gas
 
     Returns:
-    - `p_lim::Float64`      largest mole fraction times the total pressure [Pa]
+    - `p_lim::Float64`      pressure limit [Pa]
     """
     function _pressure_limit(atmos::atmosphere.Atmos_t, gas::String, i::Int64, n::Float64)::Float64
         if atmos.sulfur_vapour && (gas == "S2")
@@ -122,6 +121,20 @@ module chemistry
         return species.get_Psat(atmos.gas_dat[gas], atmos.tmp[i]) * n
     end
 
+
+    """
+    **Mass of the sulfur vapour in a column with the composition of the bottom layer.**
+
+    Arguments:
+    - `atmos::Atmos_t`      the atmosphere struct instance to be used.
+
+    Returns:
+    - `m::Float64`          mass of S2 to S8 [kg m-2]
+    """
+    function _sulfur_column(atmos::atmosphere.Atmos_t)::Float64
+        return atmos.gas_vmr["S2"][end] * atmos.gas_dat["S2"].mmw / atmos.layer_μ[end] *
+                    atmos.p_boa / atmos.grav_surf
+    end
 
     """
     **Handle sub/super-saturation at the surface, forming oceans.**
@@ -138,8 +151,8 @@ module chemistry
         m_i = (p_i/g) * (mu_i / mu_tot)
     where m_i has units [kg/m^2] and mu_tot is the total mixture MMW.
 
-    With the option `sulfur_vapour`, `p_i` is the partial pressure in the true gas. The pressure
-    of sulfur is the one that its atoms would have as S2.
+    With the option `sulfur_vapour`, `p_i` is the partial pressure in the true gas, S2 stands for
+    S2 to S8 together, and its ocean takes the sulfur that the gas loses.
 
     Arguments:
     - `atmos::Atmos_t`          the atmosphere struct instance to be used.
@@ -152,7 +165,6 @@ module chemistry
         # Define work variables
         any_changed::Bool = false
         dp::Float64 = 0.0  # change in surface partial pressure [Pa]
-        dp_boa::Float64 = 0.0  # change in total surface pressure [Pa]
 
         # Moles and mean molar mass of the true gas
         n_true::Float64 = 1.0
@@ -165,6 +177,14 @@ module chemistry
         p_gas::Dict{String, Float64} = Dict()
         for gas in atmos.gas_names
             p_gas[gas] =  atmos.gas_vmr[gas][end] * atmos.p_boa / n_true
+        end
+
+        # Sulfur vapour is 1 gas here, with the pressure of S2 to S8 together
+        p_sat::Float64 = 0.0
+        m_S_ini::Float64 = 0.0
+        if atmos.sulfur_vapour
+            p_gas["S2"] = sulfur.sulfur_pressure(atmos.tmp_surf, p_gas["S2"])
+            m_S_ini = _sulfur_column(atmos)
         end
 
         # For each condensable volatile...
@@ -190,10 +210,11 @@ module chemistry
                 # Calculate partial pressure and saturation pressure for this condensable
                 #     Work out amount of sub(+) or super(-) saturation
                 if atmos.sulfur_vapour && (c == "S2")
-                    dp = sulfur.sulfur_saturation(atmos.tmp_surf)[1] - p_gas[c]
+                    p_sat = sulfur.sulfur_pressure(atmos.tmp_surf, sulfur.sulfur_saturation(atmos.tmp_surf)[1])
                 else
-                    dp = species.get_Psat(atmos.gas_dat[c], atmos.tmp_surf) - p_gas[c]
+                    p_sat = species.get_Psat(atmos.gas_dat[c], atmos.tmp_surf)
                 end
+                dp = p_sat - p_gas[c]
 
                 # Negligible
                 if abs(dp) < SMALLFLOAT*10.0
@@ -215,12 +236,7 @@ module chemistry
             end
 
             # Reduce or increase total pressure and partial pressure
-            dp_boa = dp
-            if atmos.sulfur_vapour && (c == "S2")
-                dp_boa = sulfur.sulfur_pressure(atmos.tmp_surf, p_gas[c] + dp) -
-                            sulfur.sulfur_pressure(atmos.tmp_surf, p_gas[c])
-            end
-            atmos.p_boa += dp_boa
+            atmos.p_boa += dp
             p_gas[c] += dp
 
             # Change in surface reservoir, with opposite sign to change in pressure
@@ -241,7 +257,13 @@ module chemistry
 
         # Recalculate VMRs from partial pressures (dalton's law)
         #     Sets to well-mixed composition
-        p_tot::Float64 = atmos.sulfur_vapour ? sum(values(p_gas)) : atmos.p_boa
+        p_tot::Float64 = atmos.p_boa
+        if (m_S_ini > 0) || (atmos.sulfur_vapour && (p_gas["S2"] > 0))
+            # pressure of the sulfur atoms as S2; round-off can remove the last vapour of a frozen gas
+            p_S = max(p_gas["S2"], SMALLFLOAT)
+            p_gas["S2"] = p_S / sulfur.sulfur_split(atmos.tmp_surf, p_S, 1.0)[1]
+            p_tot = sum(values(p_gas))
+        end
         for gas in atmos.gas_names
             fill!(atmos.gas_vmr[gas], p_gas[gas]/p_tot)
         end
@@ -252,6 +274,11 @@ module chemistry
 
         # Calculate new values for layer properties
         atmosphere.calc_layer_props!(atmos)
+
+        # The sulfur that left the gas is in the ocean
+        if atmos.sulfur_vapour
+            atmos.ocean_tot["S2"] = max(0.0, atmos.ocean_ini["S2"] + m_S_ini - _sulfur_column(atmos))
+        end
 
         return any_changed
     end
@@ -300,89 +327,96 @@ module chemistry
         end
 
         # With sulfur vapour, the limits depend on the moles of true gas, so on the S2 that stays.
-        #   Each layer is repeated from its first composition until the moles agree.
+        #   Each layer is repeated from its first composition until the moles agree. The rain and
+        #   the layer properties follow in the last pass.
         n_pass::Int64 = atmos.sulfur_vapour ? 60 : 1
         n_true::Float64 = 1.0
-        vmr_0::Dict{String, Float64} = Dict{String, Float64}()
-        maxvmr_0::Dict{String, Float64} = Dict{String, Float64}()
+        n_last::Float64 = 1.0
+        last_pass::Bool = true
 
         # Handle condensation (loop from bottom up)
-        for i in range(start=atmos.nlev_c, stop=1, step=-1), pass in 1:n_pass
+        for i in range(start=atmos.nlev_c, stop=1, step=-1)
 
-            if atmos.sulfur_vapour
-                n_last = n_true
-                n_true = sulfur.sulfur_split(atmos.tmp[i], atmos.p[i], atmos.gas_vmr["S2"][i])[1]
-                if pass == 1
-                    vmr_0 = Dict(g => atmos.gas_vmr[g][i] for g in atmos.gas_names)
-                    maxvmr_0 = copy(maxvmr)
-                elseif isapprox(n_true, n_last; rtol=1e-7)
-                    continue
-                else
-                    maxvmr = copy(maxvmr_0)
+            vmr_0 = Dict(g => atmos.gas_vmr[g][i] for g in atmos.gas_names)
+            maxvmr_0 = copy(maxvmr)
+
+            for pass in 1:n_pass
+
+                if atmos.sulfur_vapour
+                    n_last = n_true
+                    n_true = sulfur.sulfur_split(atmos.tmp[i], atmos.p[i], atmos.gas_vmr["S2"][i])[1]
+                    last_pass = (pass == n_pass) || ((pass > 1) && isapprox(n_true, n_last; rtol=1e-7))
+                    copy!(maxvmr, maxvmr_0)
                     for g in atmos.gas_names
                         atmos.gas_vmr[g][i]    = vmr_0[g]
                         atmos.gas_sat[g][i]    = false
                         atmos.cond_yield[g][i] = 0.0
                     end
                 end
+
+                # For each condensate
+                for c in atmos.condensates
+                    x_old = atmos.gas_vmr[c][i]
+
+                    # Handle de-mixing
+                    if atmos.demixing && (atmos.tmp[i] < species.get_Tdemix(atmos.gas_dat[c], atmos.p[i], atmos.gas_vmr[c][i]))
+                        # rainout completely at this layer, and skip condensation
+                        atmos.gas_vmr[c][i] = 0.0
+                        atmos.gas_sat[c][i] = true
+                    end
+
+                    # check criticality
+                    supcrit = atmos.tmp[i] > atmos.gas_dat[c].T_crit+1.0e-5
+
+                    # saturation mixing ratio
+                    x_sat = _pressure_limit(atmos, c, i, n_true) / atmos.p[i]
+
+                    # Apply cold trap, implicitly accounting for condensable not making it
+                    #   this high up by vertical dynamical-transport processes.
+                    if (atmos.gas_vmr[c][i] > maxvmr[c]) && atmos.coldtrap
+                        atmos.gas_vmr[c][i] = maxvmr[c]
+                        atmos.gas_sat[c][i] = true
+                    end
+
+                    # condense here if supersaturated
+                    if (atmos.gas_vmr[c][i] > x_sat) && !supcrit
+
+                        # set rainout [kg/m2]
+                        #    based on difference in mole fraction between
+                        #    current value and saturation
+                        atmos.cond_yield[c][i] = atmos.gas_dat[c].mmw*atmos.p[i]*
+                                                (atmos.gas_vmr[c][i] - x_sat)/
+                                                (atmos.g[i] * atmos.layer_μ[i])
+
+                        # set new vmr to saturated value
+                        #   this will always be <= to the current value
+                        atmos.gas_vmr[c][i] = x_sat
+
+                        # store vmr for cold trapping at levels above this one
+                        maxvmr[c] = x_sat
+
+                        # flag condensate as actively condensing at this level
+                        atmos.gas_sat[c][i] = true
+
+                    end # end saturation check
+
+                    # recalculate layer properties after raining-out this species
+                    #   always for the first one, since the layer below was re-normalised
+                    if last_pass && ((atmos.gas_vmr[c][i] != x_old) || (c == atmos.condensates[1]))
+                        atmosphere.calc_layer_props!(atmos)
+                    end
+
+                end # end condensate
+
+                # Re-normalise VMRs, keeping condensate VMRs fixed
+                normalise_vmrs!(atmos, i)
+
+                last_pass && break
+            end # end passes
+
+            if atmos.sulfur_vapour && !isapprox(n_true, n_last; rtol=1e-7)
+                @warn "Moles of sulfur vapour did not converge (level $i)"
             end
-
-            # For each condensate
-            for c in atmos.condensates
-                x_old = atmos.gas_vmr[c][i]
-
-                # Handle de-mixing
-                if atmos.demixing && (atmos.tmp[i] < species.get_Tdemix(atmos.gas_dat[c], atmos.p[i], atmos.gas_vmr[c][i]))
-                    # rainout completely at this layer, and skip condensation
-                    atmos.gas_vmr[c][i] = 0.0
-                    atmos.gas_sat[c][i] = true
-                end
-
-                # check criticality
-                supcrit = atmos.tmp[i] > atmos.gas_dat[c].T_crit+1.0e-5
-
-                # saturation mixing ratio
-                x_sat = _pressure_limit(atmos, c, i, n_true) / atmos.p[i]
-
-                # Apply cold trap, implicitly accounting for condensable not making it
-                #   this high up by vertical dynamical-transport processes.
-                if (atmos.gas_vmr[c][i] > maxvmr[c]) && atmos.coldtrap
-                    atmos.gas_vmr[c][i] = maxvmr[c]
-                    atmos.gas_sat[c][i] = true
-                end
-
-                # condense here if supersaturated
-                if (atmos.gas_vmr[c][i] > x_sat) && !supcrit
-
-                    # set rainout [kg/m2]
-                    #    based on difference in mole fraction between
-                    #    current value and saturation
-                    atmos.cond_yield[c][i] = atmos.gas_dat[c].mmw*atmos.p[i]*
-                                            (atmos.gas_vmr[c][i] - x_sat)/
-                                            (atmos.g[i] * atmos.layer_μ[i])
-
-                    # set new vmr to saturated value
-                    #   this will always be <= to the current value
-                    atmos.gas_vmr[c][i] = x_sat
-
-                    # store vmr for cold trapping at levels above this one
-                    maxvmr[c] = x_sat
-
-                    # flag condensate as actively condensing at this level
-                    atmos.gas_sat[c][i] = true
-
-                end # end saturation check
-
-                # recalculate layer properties after raining-out this species
-                #   always for the first one, since the layer below was re-normalised
-                if (atmos.gas_vmr[c][i] != x_old) || (c == atmos.condensates[1])
-                    atmosphere.calc_layer_props!(atmos)
-                end
-
-            end # end condensate
-
-            # Re-normalise VMRs, keeping condensate VMRs fixed
-            normalise_vmrs!(atmos, i)
 
         end # end i levels
 

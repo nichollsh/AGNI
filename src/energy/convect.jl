@@ -35,7 +35,9 @@ module convect
     for an ideal gas, this becomes:
         `∇_ad = R / (μ c_p)`
     With `sulfur_vapour`, both take the factor `δ = 1 + dln(n)/dln(T)` for the change in the number
-    of molecules `n`, and `c_p` holds the heat of the reactions between S2 and S8.
+    of molecules `n`, and `c_p` holds the heat of the reactions between S2 and S8. The buoyancy
+    of a parcel takes the same factor, since its change in density is `δ` times its change in
+    temperature (Kippenhahn & Weigert, mixing length theory).
 
     The mixing length is set to asymptotically approach H (for z>>H) or z (for
     z<H) as per Blackadar (1962). Alternatively, it can be set equal to H.
@@ -103,6 +105,7 @@ module convect
             c_p  = atmos.layer_cp[i]   * m2 + atmos.layer_cp[i-1]   * m1
             rho  = atmos.layer_ρ[i]    * m2 + atmos.layer_ρ[i-1]    * m1
             Hp   = atmos.layer_Hp[i]   * m2 + atmos.layer_Hp[i-1]   * m1
+            # written as 1 plus differences, so that δ is exactly 1 without sulfur
             δ    = 1 + (atmos.layer_δ[i]-1) * m2 + (atmos.layer_δ[i-1]-1) * m1
 
             # Dry convective lapse rate
@@ -140,7 +143,7 @@ module convect
                 end
 
                 # Characteristic velocity (from Brunt-Vasalla frequency of parcel)
-                atmos.w_conv[i] = atmos.λ_conv[i] * sqrt(atmos.gl[i]/Hp * staby)
+                atmos.w_conv[i] = atmos.λ_conv[i] * sqrt(atmos.gl[i]/Hp * staby * δ)
 
                 # Dry convective flux
                 atmos.flux_cdry[i] = 0.5*rho*c_p*atmos.w_conv[i] * atmos.tmpl[i] * (atmos.λ_conv[i]/Hp) * staby
@@ -154,7 +157,7 @@ module convect
                     atmos.Kzz[i] = atmos.λ_conv[i] * atmos.w_conv[i]
                 elseif atmos.Kzz_type == 3
                     # Eq16 from Charnay+15
-                    atmos.Kzz[i] = (Hp/3.0) * (atmos.λ_conv[i]/Hp)^(4.0/3.0) * (phys.R_gas*atmos.flux_cdry[i]/(mu*rho*c_p))^(1.0/3.0)
+                    atmos.Kzz[i] = (Hp/3.0) * (atmos.λ_conv[i]/Hp)^(4.0/3.0) * (phys.R_gas*atmos.flux_cdry[i]/(mu*rho*c_p)*δ)^(1.0/3.0)
                 else
                     @warn "Invalid Kzz_type parameter: $(atmos.Kzz_type)"
                     return false

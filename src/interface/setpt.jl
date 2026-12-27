@@ -637,12 +637,10 @@ module setpt
             return true
         end
 
-        xgas::Float64 = 0.0
-
         # Return the new temperature (Float) and whether saturated (Bool)
         function _tdew(tmp::Float64,p::Float64,i::Int64)::Tuple
             # Tiny partial pressure
-            if p*xgas < SMALLFLOAT
+            if p*atmos.gas_vmr[gas][i] < SMALLFLOAT
                 return (tmp, false)
             end
 
@@ -662,9 +660,6 @@ module setpt
 
         # Check if each level is saturated: tmp < Tdew. If it is, set to Tdew.
         for i in range(start=atmos.nlev_l, stop=1, step=-1)
-
-            # Composition
-            xgas = atmos.gas_vmr[gas][min(i,atmos.nlev_c)]
 
             # Cell-centres
             if i <= atmos.nlev_c

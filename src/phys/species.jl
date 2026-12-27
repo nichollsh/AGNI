@@ -29,6 +29,8 @@ module species
 
     # Temperature above which the condensation of S2 fades out [K], see `fade_sat_S2!`
     const TMP_FADE_S2::Float64 = 1263.0
+    const TMP_CRIT_S2::Float64 = 1313.0     # critical point of sulfur, Rau et al. (1973)
+    const LOGP_CRIT_S2::Float64 = 9.0       # log10 of the saturation pressure [Pa] at the end of the fade
 
     # Saturation curves over liquid and over ice, see `_psat_two_phase` and `_heat_two_phase`. Per gas:
     #    critical T [K], critical p [bar], triple point T [K], liquid terms (n, k),
@@ -552,7 +554,7 @@ module species
     - `gas::Gas_t`              S2, with a saturation curve that ends below 720 K
     """
     function extend_sat_S2!(gas::Gas_t)
-        gas.T_crit = 1313.0     # critical point of sulfur, Rau et al. (1973)
+        gas.T_crit = TMP_CRIT_S2
         t_new = filter(>(last(gas.sat_T)), 717.5:0.5:gas.T_crit)
         append!(gas.sat_T, t_new)
         append!(gas.sat_P, log10.(_psat_S2_liquid.(t_new)))
@@ -577,7 +579,7 @@ module species
             return nothing
         end
         t_1, t_2 = gas.sat_T[first(hot)-1], gas.sat_T[end]
-        logp_1, logp_2 = gas.sat_P[first(hot)-1], 9.0       # log10(p/Pa)
+        logp_1, logp_2 = gas.sat_P[first(hot)-1], LOGP_CRIT_S2
         @. gas.sat_P[hot] = logp_1 + (logp_2 - logp_1) * (gas.sat_T[hot] - t_1) / (t_2 - t_1)
         return nothing
     end

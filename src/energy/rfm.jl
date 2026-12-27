@@ -98,8 +98,11 @@ module rfm
         # gases
         for g in atmos.gas_names
 
-            # get mixing ratio and extend
-            x_arr = reverse(atmos.gas_vmr[g])
+            # get mixing ratio in the true gas and extend; of the sulfur vapour, only S2 has lines
+            x_arr = reverse(atmos.gas_vmr[g] ./ atmos.layer_n)
+            if g == "S2"
+                x_arr .*= reverse(atmos.layer_S2)
+            end
             push!(x_arr, x_arr[end])
 
             # clamp range

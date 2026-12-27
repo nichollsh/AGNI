@@ -157,9 +157,9 @@ module solve_prescribed
             _olrfunc!(T_surf)
         end
 
-        # calc LW contribution function
+        # calc LW contribution function. The latent heat of sulfur vapour is not supported.
         energy.calc_fluxes!(atmos,  radiative=true,
-                                latent_heat=true, convective=true, sens_heat=true,
+                                latent_heat=!(atmos.sulfur_vapour && ("S2" in atmos.condensates)), convective=true, sens_heat=true,
                                 conductive=true, deep=true,
                                 calc_cf=true, calc_hr=true)
 

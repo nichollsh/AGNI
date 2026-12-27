@@ -181,6 +181,9 @@ module diagnostics
         sigma::Float64 = 0.0
         for gas in atmos.gas_names
             x = atmos.gas_vmr[gas][i]
+            if gas == "S2"
+                x += atmos.layer_n[i] - 1.0 # molecules S2 to S8, all with the diameter of S2
+            end
             x > 0.0 || continue # skip vmr=0
             x_tot += x
             sigma += x * pi * atmos.gas_dat[gas].particle_d^2 # add up xsec weighted by VMR

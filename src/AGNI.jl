@@ -466,8 +466,12 @@ module AGNI
         end
 
         #    sulfur vapour
-        if sulfur_vapour && (chem || incl_latent)
-            @error "Config: sulfur_vapour excludes chemistry and latent_heat, which count the reactions of sulfur themselves"
+        if sulfur_vapour && (chem || (incl_latent && ("S2" in condensates)))
+            @error "Config: sulfur_vapour excludes chemistry and the latent heat of S2, which count the reactions of sulfur themselves"
+            return false
+        end
+        if sulfur_vapour && haskey(cfg["composition"], "p_dict")
+            @error "Config: sulfur_vapour takes mole fractions with all sulfur as S2, not the partial pressures `p_dict`"
             return false
         end
 

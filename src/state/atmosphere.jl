@@ -289,7 +289,7 @@ module atmosphere
         thermo_funct::Bool                  # use temperature-dependent evaluation of thermodynamic properties
         layer_ρ::Array{Float64,1}           # mass density [kg m-3]
         layer_σ::Array{Float64,1}           # mass of each layer, per unit area  [kg m-2]
-        layer_μ::Array{Float64,1}           # mean molecular weight [kg mol-1]
+        layer_μ::Array{Float64,1}           # mean molecular weight of the stored gas, see `true_mmw` [kg mol-1]
         layer_cp::Array{Float64,1}          # heat capacity at const-p [J K-1 kg-1]
         layer_kc::Array{Float64,1}          # thermal conductivity at const-p [W m-1 K-1]
         layer_Hp::Array{Float64,1}          # pressure scale height [m]
@@ -1066,13 +1066,6 @@ module atmosphere
             return false
         end
 
-        # At constant composition a rising parcel reacts as its surroundings do, so the
-        #    gradient of the true molar mass is not the gradient of the Ledoux criterion
-        if atmos.sulfur_vapour && (atmos.mlt_criterion == 'l')
-            @error "The option sulfur_vapour requires the Schwarzschild criterion"
-            return false
-        end
-
         atmos.tmp_magma =  max(atmos.tmp_floor, tmp_magma)
         atmos.skin_d = skin_d
         _check_range("Surface CBL thickness", atmos.skin_d; min=SKIN_D_MIN) || return false
@@ -1508,6 +1501,12 @@ module atmosphere
         if atmos.sulfur_vapour
             if any(g in atmos.gas_names for g in ("S3","S4","S5","S6","S7","S8"))
                 @error "The option sulfur_vapour takes all sulfur vapour as S2. Remove S3 to S8 from the gases."
+                return false
+            end
+            # At constant composition a rising parcel reacts as its surroundings do, so the
+            #    gradient of the true molar mass is not the gradient of the Ledoux criterion
+            if atmos.mlt_criterion == 'l'
+                @error "The option sulfur_vapour requires the Schwarzschild criterion"
                 return false
             end
             @info "Sulfur vapour S2 to S8 in equilibrium. S3 to S8 have no opacity, so the outgoing flux is an upper limit."
@@ -3282,7 +3281,17 @@ module atmosphere
         if atmos.sulfur_vapour && (gas == "S2")
             return sulfur.sulfur_dew_temperature(p, x)
         end
-        return species.get_Tdew(atmos.gas_dat[gas], p * x / atmos.layer_n[idx])
+        Tdew::Float64 = species.get_Tdew(atmos.gas_dat[gas], p * x)
+        atmos.sulfur_vapour || return Tdew
+
+        # The true partial pressure x p / n depends on the dew temperature itself through n
+        for _ in 1:40
+            T_last = Tdew
+            n = sulfur.sulfur_split(T_last, p, atmos.gas_vmr["S2"][idx])[1]
+            Tdew = species.get_Tdew(atmos.gas_dat[gas], p * x / n)
+            Tdew == T_last && break
+        end
+        return Tdew
     end
 
         """

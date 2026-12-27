@@ -333,7 +333,7 @@ module save
             var_s_n =       defVar(ds, "sulfur_n",  Float64, ("nlev_c",)         ;  nc_comp..., attrib = OrderedDict("units" => "1", "long_name" => "Moles of gas per mole of x_gas, in which S2 stands for S2 to S8"))
             var_s_S2 =      defVar(ds, "sulfur_S2", Float64, ("nlev_c",)         ;  nc_comp..., attrib = OrderedDict("units" => "1", "long_name" => "Share of the sulfur atoms of S2 to S8 that is in S2"))
             var_gases =     defVar(ds, "gases",     Char,    ("nchars", "ngases");  nc_comp..., ) # Transposed cf JANUS because of how Julia stores arrays
-            var_x =         defVar(ds, "x_gas",     Float64, ("ngases", "nlev_c");  nc_comp..., attrib = OrderedDict("units" => "mol mol-1")) # ^^
+            var_x =         defVar(ds, "x_gas",     Float64, ("ngases", "nlev_c");  nc_comp..., attrib = OrderedDict("units" => "mol mol-1", "long_name" => "Mole fraction in the stored gas; with sulfur vapour, S2 counts the atoms of S2 to S8")) # ^^
             var_cldl  =     defVar(ds, "cloud_mmr", Float64, ("nlev_c",)         ;  nc_comp..., attrib = OrderedDict("units" => "kg kg-1", "long_name" => "Cloud mass mixing ratio relative to dry air"))
             var_cldf  =     defVar(ds, "cloud_area",Float64, ("nlev_c",)         ;  nc_comp..., attrib = OrderedDict("units" => "1", "long_name" => "Cloud area fraction"))
             var_cldr  =     defVar(ds, "cloud_size",Float64, ("nlev_c",)         ;  nc_comp..., attrib = OrderedDict("units" => "m"))
