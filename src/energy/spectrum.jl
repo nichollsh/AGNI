@@ -673,7 +673,7 @@ module spectrum
         # The copies are real files with write permission, because prep_spec edits them
         for ext in ("", "_k")
             dest = cp(orig_file*ext, outp_file*ext; force=true, follow_symlinks=true)
-            chmod(dest, filemode(dest) | 0o200)
+            filemode(dest) & 0o200 == 0 && chmod(dest, filemode(dest) | 0o200)
         end
 
         # Count number of gaseous absorbers in file, for later use
