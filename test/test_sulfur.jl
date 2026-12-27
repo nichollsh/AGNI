@@ -182,6 +182,7 @@ end
         #    acentric factor they are 0.9 to 1.3 % larger from 1000 to 1262 K
         for (T, ϕ) in ((717.8, 0.9887690021), (1000.0, 0.9029892629), (1200.0, 0.7552327650), (1262.0, 0.6952729207))
             @test isapprox(sulfur._fugacity_coeff(T, sulfur._psat_liquid(T)), ϕ; rtol=1e-8)
+            @test isapprox(sulfur.sulfur_saturation(T)[2], ϕ * sulfur._psat_liquid(T); rtol=1e-8)
         end
         # critical point
         @test isapprox(sulfur._psat_liquid(1313.0), 179.7 * 101325.0; rtol=1e-12)
