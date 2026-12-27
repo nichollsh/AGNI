@@ -30,6 +30,18 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
     # Use the cheap grey-gas scheme, which needs no spectral file
     spfile_name = "greygas"
 
+    # Mixture with two gases that rain, and a column of n levels for the tests of the rain
+    four_gas = Dict("H2O"=>0.5, "NH3"=>0.3, "CO2"=>0.15, "N2"=>0.05)
+    function rain_column(mix, condensates, n; kwargs...)
+        atmos = atmosphere.Atmos_t()
+        atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, spfile_name,
+                        toa_heating, 1.0, 0.0, theta, 300.0, gravity, radius,
+                        n, 1.0, p_top, mix, ""; condensates=condensates,
+                        check_integrity=false, kwargs...)
+        atmosphere.allocate!(atmos,"")
+        return atmos
+    end
+
     # -------------
     # Test normalise_vmrs! function
     # -------------
@@ -611,51 +623,54 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
     @testset "sat_aloft_rain_dilutes_other_gases" begin
         so2   = Dict("SO2"=>0.990, "CO2"=>0.006, "N2"=>0.004)
         water = Dict("H2O"=>0.7, "CO2"=>0.2, "N2"=>0.1)
-        both  = Dict("H2O"=>0.5, "NH3"=>0.3, "CO2"=>0.15, "N2"=>0.05)
 
         # dx: moles of the first rain gas that evaporate per mole of gas in the first dry layer
-        # x_CO2: mole fraction of CO2 that is left there, if only one gas rains
-        for (mix, condensates, dx, x_CO2) in [
-                    (so2,   ["SO2"],         0.02,  0.006/1.02),  # more than all other gases
-                    (water, ["H2O"],         0.1,   0.2/1.1),
-                    (water, ["H2O"],         1.0,   0.1),
-                    (water, ["H2O"],        10.0,   0.2/11.0),
-                    (both,  ["H2O", "NH3"],  1.0,   nothing),
-                    (both,  ["NH3", "H2O"],  1.0,   nothing),
+        for (mix, condensates, dx) in [
+                    (so2,      ["SO2"],         0.02),  # more than all other gases
+                    (water,    ["H2O"],         1e-6),
+                    (water,    ["H2O"],         0.1),
+                    (water,    ["H2O"],         1.0),
+                    (water,    ["H2O"],        10.0),
+                    (four_gas, ["H2O", "NH3"],  1.0),
+                    (four_gas, ["NH3", "H2O"],  1.0),
                 ]
             @testset "$(join(condensates, ", ")) dx=$dx" begin
-                atmos = atmosphere.Atmos_t()
-                atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, spfile_name,
-                                toa_heating, 1.0, 0.0, theta, 600.0, gravity, radius,
-                                200, 1.0, p_top, mix, "", condensates=condensates,
-                                coldtrap=(dx < 0.5), hydrograv_constg=true,
-                                check_integrity=false)
-                atmosphere.allocate!(atmos,"")
-
                 # Cold cloud above 0.1 bar, and hot dry layers below it. Only without a cold trap
                 #   does each cloud layer rain, which gives enough for dx=1 and more.
+                atmos = rain_column(mix, condensates, 200; coldtrap=(dx < 0.5),
+                                        hydrograv_constg=(length(condensates) > 1))
                 deep = atmos.p .> 1e4
                 @. atmos.tmp = ifelse(deep, 400.0, 150.0)
                 atmosphere.calc_layer_props!(atmos)
-                mu_dry = atmos.layer_μ[end]
+                p, grav = atmos.p[deep], atmos.g[deep]
+                mu_dry  = atmos.layer_μ[end]
 
                 # Efficiency at which dx moles evaporate in the first dry layer
-                i   = findfirst(deep)
-                gas = atmos.gas_dat[condensates[1]]
-                x_sat = species.get_Psat(gas, 400.0) / atmos.p[i]
-                atmos.evap_efficiency = dx / (x_sat - mix[gas.formula])
+                x_sat = Dict(c => species.get_Psat(atmos.gas_dat[c], 400.0) / p[1]
+                                    for c in condensates)
+                atmos.evap_efficiency = dx / (x_sat[condensates[1]] - mix[condensates[1]])
                 chemistry._sat_aloft!(atmos)
-                @test isapprox(-atmos.cond_yield[gas.formula][i],
-                                    dx * gas.mmw * atmos.p[i] / (atmos.g[i] * mu_dry); rtol=1e-6)
-                if !isnothing(x_CO2)
-                    @test isapprox(atmos.gas_vmr["CO2"][i], x_CO2; rtol=1e-6)
+
+                # First dry layer: each rain gas evaporates into the mixture that the last one left
+                i, x, mu = findfirst(deep), mix, mu_dry
+                for c in condensates
+                    mmw  = atmos.gas_dat[c].mmw
+                    n    = p[1] / (grav[1] * mu)    # moles of gas in the layer per area
+                    rain = sum(atmos.cond_yield[c][.!deep])
+                    dx_c = min(atmos.evap_efficiency * (x_sat[c] - x[c]), rain / (mmw * n))
+                    @test isapprox(-atmos.cond_yield[c][i], dx_c * mmw * n; rtol=1e-10)
+                    x  = Dict(g => (x[g] + dx_c*(g == c)) / (1 + dx_c) for g in keys(x))
+                    mu = (mu + dx_c * mmw) / (1 + dx_c)
+                end
+                for g in atmos.gas_names
+                    @test isapprox(atmos.gas_vmr[g][i], x[g]; rtol=1e-10)
                 end
 
                 # Mass balance of each gas in each dry layer, relative to the mass before the rain
-                grown = ones(count(deep))
-                gain  = Dict(g => zeros(count(deep)) for g in atmos.gas_names)
+                grown = ones(length(p))
+                gain  = Dict(g => zeros(length(p)) for g in atmos.gas_names)
                 for c in condensates
-                    w = -atmos.cond_yield[c][deep] .* atmos.g[deep] ./ atmos.p[deep]
+                    w = -atmos.cond_yield[c][deep] .* grav ./ p
                     @. gain[c] = w * grown
                     @. grown  *= 1 + w
                 end
@@ -663,15 +678,15 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
                     mmw = atmos.gas_dat[g].mmw
                     before = mix[g] * mmw / mu_dry
                     after  = atmos.gas_vmr[g][deep] .* mmw ./ atmos.layer_μ[deep]
-                    @test all(isapprox.(after .* grown, before .+ gain[g]; rtol=1e-6))
+                    @test all(isapprox.(after .* grown, before .+ gain[g]; rtol=1e-10))
                     @test all(0.0 .< atmos.gas_vmr[g][deep] .< 1.0)
                 end
                 @test all(isapprox.(sum(atmos.gas_vmr[g] for g in atmos.gas_names), 1; atol=1e-12))
 
-                # The rain that is left reaches the ground, and no layer takes more than that
+                # No layer takes more rain than there is, and the rest reaches the ground
                 for c in condensates
-                    @test atmos.cond_accum[c] >= 0.0
                     rain = sum(atmos.cond_yield[c][.!deep])
+                    @test minimum(cumsum(atmos.cond_yield[c])) >= -1e-9*rain
                     @test isapprox(sum(atmos.cond_yield[c]), atmos.cond_accum[c]; atol=1e-9*rain)
                 end
 
@@ -685,44 +700,68 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
     # NH3 rain evaporates in a cloud of H2O: it dilutes the H2O gas, but takes no H2O rain
     # -------------
     @testset "sat_aloft_rain_through_other_cloud" begin
-        mix = Dict("H2O"=>0.5, "NH3"=>0.3, "CO2"=>0.15, "N2"=>0.05)
         for condensates in (["NH3", "H2O"], ["H2O", "NH3"])
-            atmos = atmosphere.Atmos_t()
-            atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, spfile_name,
-                            toa_heating, 1.0, 0.0, theta, 250.0, gravity, radius,
-                            nlev, 1.0, p_top, mix, "", condensates=condensates,
-                            evap_efficiency=0.05, coldtrap=false, hydrograv_constg=true,
-                            check_integrity=false)
-            atmosphere.allocate!(atmos,"")
-
             # Both gases rain above 0.1 bar, and only H2O rains below it
+            atmos = rain_column(four_gas, condensates, nlev; evap_efficiency=0.05,
+                                    coldtrap=false, hydrograv_constg=true)
             deep = atmos.p .> 1e4
             @. atmos.tmp = ifelse(deep, 250.0, 150.0)
             atmosphere.calc_layer_props!(atmos)
-            p, g   = atmos.p[deep], atmos.g[deep]
-            mu_wet = atmos.layer_μ[end]
+            p, grav = atmos.p[deep], atmos.g[deep]
+            mu_wet  = atmos.layer_μ[end]
             chemistry._sat_aloft!(atmos)
 
             # All H2O above saturation falls out, also where NH3 has diluted the H2O gas
-            mmw   = Dict(c => atmos.gas_dat[c].mmw for c in atmos.gas_names)
+            mmw   = Dict(g => atmos.gas_dat[g].mmw for g in atmos.gas_names)
             x_H2O = species.get_Psat(atmos.gas_dat["H2O"], 250.0) ./ p
-            rain  = @. mmw["H2O"] * p * (mix["H2O"] - x_H2O) / (g * mu_wet)
-            @test all(isapprox.(atmos.cond_yield["H2O"][deep], rain; rtol=1e-6))
+            rain  = @. mmw["H2O"] * p * (four_gas["H2O"] - x_H2O) / (grav * mu_wet)
+            @test all(isapprox.(atmos.cond_yield["H2O"][deep], rain; rtol=1e-10))
 
-            # Mass balance of each gas, relative to the mass before the NH3 evaporates
-            x0  = Dict(c => c == "H2O" ? x_H2O : @.(mix[c] * (1 - x_H2O) / (1 - mix["H2O"]))
-                        for c in atmos.gas_names)
-            mu0 = sum(x0[c] .* mmw[c] for c in atmos.gas_names)
-            w   = -atmos.cond_yield["NH3"][deep] .* g ./ p
+            # Mole fractions x0 and molar mass mu0 before the NH3 evaporates
+            x0  = Dict(g => @.(four_gas[g] * (1 - x_H2O) / (1 - four_gas["H2O"]))
+                        for g in atmos.gas_names)
+            x0["H2O"] = x_H2O
+            mu0 = sum(x0[g] .* mmw[g] for g in atmos.gas_names)
+
             # NH3 rain fills 5 % of its deficit in the first of these layers
+            w     = -atmos.cond_yield["NH3"][deep] .* grav ./ p
             x_NH3 = species.get_Psat(atmos.gas_dat["NH3"], 250.0) / p[1]
             w_NH3 = 0.05 * mmw["NH3"] * (x_NH3 - x0["NH3"][1]) / mu0[1]
-            @test isapprox(w[1], w_NH3; rtol=1e-6)
-            for c in atmos.gas_names
-                before = x0[c] .* mmw[c] ./ mu0
-                after  = atmos.gas_vmr[c][deep] .* mmw[c] ./ atmos.layer_μ[deep]
-                @test all(isapprox.(after .* (1 .+ w), before .+ w .* (c == "NH3"); rtol=1e-6))
+            @test isapprox(w[1], w_NH3; rtol=1e-10)
+
+            # Mass balance of each gas, relative to the mass before the NH3 evaporates
+            for g in atmos.gas_names
+                before = x0[g] .* mmw[g] ./ mu0
+                after  = atmos.gas_vmr[g][deep] .* mmw[g] ./ atmos.layer_μ[deep]
+                @test all(isapprox.(after .* (1 .+ w), before .+ w .* (g == "NH3"); rtol=1e-10))
             end
+
+            atmosphere.deallocate!(atmos)
+        end
+    end
+
+
+    # -------------
+    # Condensation of H2O raises NH3 above its saturation: this excess of NH3 condenses too
+    # -------------
+    @testset "sat_aloft_excess_condenses" begin
+        for condensates in (["NH3", "H2O"], ["H2O", "NH3"])
+            atmos = rain_column(four_gas, condensates, nlev; evap_efficiency=1.0,
+                                    coldtrap=false, hydrograv_constg=true)
+            fill!(atmos.tmp, 150.0)
+            atmos.tmp[end] = 225.0
+            atmosphere.calc_layer_props!(atmos)
+            chemistry._sat_aloft!(atmos)
+
+            # Both gases end at saturation, and the dry gases fill the rest
+            x_sat = Dict(c => species.get_Psat(atmos.gas_dat[c], 225.0) / atmos.p[end]
+                                for c in condensates)
+            @test four_gas["NH3"] < x_sat["NH3"] < 0.6*(1 - x_sat["H2O"])
+            for c in condensates
+                @test atmos.cond_yield[c][end] > 0.0
+                @test isapprox(atmos.gas_vmr[c][end], x_sat[c]; rtol=1e-10)
+            end
+            @test isapprox(atmos.gas_vmr["CO2"][end], 0.75*(1 - sum(values(x_sat))); rtol=1e-10)
 
             atmosphere.deallocate!(atmos)
         end
