@@ -1,3 +1,5 @@
+# Contract of the option `sulfur_vapour`: the split of S2 into S2 to S8 (src/phys/sulfur.jl) and
+#    each place that uses it, against a separate calculation from the tables of Rau et al. (1973).
 using Test
 using AGNI
 using NCDatasets
@@ -432,6 +434,25 @@ end
     end
 
     # -------------
+    # Water that evaporates fills a layer of sulfur gas to x P / n at the saturation pressure
+    # -------------
+    @testset "water_evaporates_in_sulfur" begin
+        on = sulfur_column(; mf=Dict("S2" => 0.3, "H2O" => 0.7), condensates=["H2O"], T=430.0,
+                            p_surf=4.0, p_top=0.4, nlev=30, evap_efficiency=1.0)
+        @. on.tmp = 430.0 * (on.p / on.p_boa)^0.12
+        chemistry.calc_composition!(on, false, false, true)
+        wetted = findall(on.cond_yield["H2O"] .< 0)
+        @test !isempty(wetted)
+        i = first(wetted)   # the highest dry layer gets more rain than it can hold
+        x = on.gas_vmr["H2O"][i]
+        p_sat = species.get_Psat(on.gas_dat["H2O"], on.tmp[i])
+        n_0, n = (count_vapour(on.tmp[i], on.p[i], y)[2] for y in (0.3, 1 - x))
+        @test n_0 < 0.8
+        @test isapprox(x * on.p[i] / n_0, p_sat; rtol=1e-6)     # the limit has the n of the dry layer
+        @test 0.95p_sat < x * on.p[i] / n < p_sat
+    end
+
+    # -------------
     # Ground: sulfur rain leaves the other gases at their pressure and sulfur at saturation
     # -------------
     @testset "rain_at_ground" begin
@@ -486,6 +507,12 @@ end
         n_1 = on.layer_n[1]
         σ(gas) = pi * on.gas_dat[gas].particle_d^2
         @test isapprox(diagnostics._mfp_over_H(on, 1)[2], (0.7 / n_1) * σ("N2") + (1 - 0.7 / n_1) * σ("S2"); rtol=1e-9)
+        # molar mass at the pressure that a transit probes
+        cool = sulfur_column(T=600.0)
+        atmosphere.calc_observed_rho!(cool)
+        n_t = count_vapour(600.0, cool.transspec_p, 0.3)[2]
+        @test n_t < 0.85
+        @test isapprox(cool.transspec_μ, cool.layer_μ[1] / n_t; rtol=0.01)
         # line-by-line profile: true mole fractions [ppmv], S2 without S3 to S8
         mkpath(on.rfm_work)
         rfm.write_profile(on)
@@ -501,6 +528,22 @@ end
     end
 
     # -------------
+    # Solved column with a grey gas: every level carries the same flux. The reactions make the
+    #    gradient of the rising gas small enough to convect, and the column loses more heat.
+    # -------------
+    @testset "solved_column" begin
+        on, off = (sulfur_column(; on=on, x=0.58, T=1200.0, p_surf=100.0, nlev=30) for on in (true, false))
+        for atmos in (on, off)
+            @test AGNI.solver.solve_energy.solve_energy!(atmos; sol_type=1, conduct=false, sens_heat=false, latent=false,
+                                                rainout=false, oceans=false, modplot=0, save_frames=false)
+            @test maximum(abs.(atmos.flux_tot .- atmos.flux_tot[1])) < 0.01 * atmos.flux_tot[1]
+        end
+        @test maximum(on.flux_cdry) > 0.5 * on.flux_tot[1]
+        @test maximum(off.flux_cdry) == 0.0
+        @test on.flux_tot[1] > 1.5 * off.flux_tot[1]
+    end
+
+    # -------------
     # Combinations that would lose atoms or count heat twice are refused
     # -------------
     @testset "refused_settings" begin
@@ -508,6 +551,8 @@ end
         @test !isnothing(sulfur_column(mf=Dict("N2" => 1.0), mlt_criterion='l'))
         @test isnothing(sulfur_column(mf=Dict("S2" => 0.3, "S8" => 0.1, "N2" => 0.6)))
         @test isnothing(sulfur_column(mlt_criterion='l'))
+        # the larger molecules can be in the list of gases with a mole fraction of 0
+        @test !isnothing(sulfur_column(use_all_vols=true))
         @test !isnothing(sulfur_column(mf=Dict("S2" => 0.3, "S8" => 0.1, "N2" => 0.6), on=false))
         on = sulfur_column(condensates=["S2"])
         @test !energy.latent!(on)
