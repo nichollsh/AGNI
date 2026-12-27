@@ -714,7 +714,10 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
                         for c in atmos.gas_names)
             mu0 = sum(x0[c] .* mmw[c] for c in atmos.gas_names)
             w   = -atmos.cond_yield["NH3"][deep] .* g ./ p
-            @test w[1] > 0.1    # NH3 evaporates in the first of these layers
+            # NH3 rain fills 5 % of its deficit in the first of these layers
+            x_NH3 = species.get_Psat(atmos.gas_dat["NH3"], 250.0) / p[1]
+            w_NH3 = 0.05 * mmw["NH3"] * (x_NH3 - x0["NH3"][1]) / mu0[1]
+            @test isapprox(w[1], w_NH3; rtol=1e-6)
             for c in atmos.gas_names
                 before = x0[c] .* mmw[c] ./ mu0
                 after  = atmos.gas_vmr[c][deep] .* mmw[c] ./ atmos.layer_μ[deep]
