@@ -692,4 +692,56 @@ Some more content
         rm(tmpdir; force=true, recursive=true)
     end
 
+    # The stellar spectrum goes into a private copy of the spectral file. The original keeps its
+    # content and mode when it is a symlink, is read-only, or is linked from the output path by
+    # an older run, and the copy is the same in all these cases.
+    @testset "original_spectral_file_keeps_its_content" begin
+        source = joinpath(RES_DIR, "spectral_files", "Proudspire", "32", "Proudspire.sf")
+        exts = ("", "_k")
+        contents(path) = [read(path*ext) for ext in exts]
+        original = contents(source)
+
+        # Prepare the files of one case, then set up an atmosphere with a star
+        function runtime_file(case::Symbol)
+            tmpdir = mktempdir()
+            shared = joinpath(tmpdir, "shared.sf")
+            input  = joinpath(tmpdir, "input.sf")
+            output = joinpath(mkdir(joinpath(tmpdir, "io")), "runtime.sf")
+            for (ext, bytes) in zip(exts, original)
+                write(shared*ext, bytes)
+                case == :symlink   && symlink(shared*ext, input*ext)
+                case == :read_only && chmod(shared*ext, 0o444)
+                case == :old_link  && symlink(shared*ext, output*ext)
+            end
+            modes = [filemode(shared*ext) for ext in exts]
+            spfile = isfile(input) ? input : shared
+
+            atmos = AGNI.atmosphere.Atmos_t()
+            @test AGNI.atmosphere.setup!(atmos, ROOT_DIR, tmpdir, spfile,
+                                    1000.0, 1.0, 0.0, 45.0, 300.0, 10.0, 1.0e7,
+                                    20, 1.0, 1e-5, Dict("H2O"=>1.0), "";
+                                    IO_DIR=dirname(output),
+                                    real_gas=false, thermo_functions=false)
+            @test AGNI.atmosphere.allocate!(atmos, joinpath(RES_DIR, "stellar_spectra", "sun.txt"))
+            @test Bool(atmos.spectrum.Basic.l_present[2])    # block 2 holds the star
+            AGNI.atmosphere.deallocate!(atmos)
+
+            # The original is intact, and the output is a real file that its owner can write
+            @test contents(shared) == original
+            @test [filemode(shared*ext) for ext in exts] == modes
+            @test !any(islink(output*ext) for ext in exts)
+            @test all(filemode(output*ext) & 0o200 != 0 for ext in exts)
+
+            result = contents(output)
+            rm(tmpdir; force=true, recursive=true)
+            return result
+        end
+
+        ordinary = runtime_file(:ordinary)
+        @test ordinary != original
+        @testset "$case" for case in (:symlink, :read_only, :old_link)
+            @test runtime_file(case) == ordinary
+        end
+    end
+
 end
