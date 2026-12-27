@@ -382,8 +382,13 @@ module chemistry
                 # convert evaporated mass back to partial pressure
                 dp_sat = dm_sat * atmos.g[j] * atmos.layer_μ[j] / atmos.gas_dat[c].mmw
 
-                # convert change in partial pressure to change in vmr
-                atmos.gas_vmr[c][j] += dp_sat / atmos.p[j]
+                # mix the evaporated gas into the layer: this dilutes all gases
+                #   dx is the number of evaporated moles per mole of gas in the layer
+                dx = dp_sat / atmos.p[j]
+                for g in atmos.gas_names
+                    atmos.gas_vmr[g][j] /= 1.0 + dx
+                end
+                atmos.gas_vmr[c][j] += dx / (1.0 + dx)
 
                 # flag as 'saturated' - somewhat a misnomer
                 atmos.gas_sat[c][j] = true
