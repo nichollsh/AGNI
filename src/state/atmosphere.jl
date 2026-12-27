@@ -1509,7 +1509,7 @@ module atmosphere
                 @error "The option sulfur_vapour requires the Schwarzschild criterion"
                 return false
             end
-            @info "Sulfur vapour S2 to S8 in equilibrium. S3 to S8 have no opacity, so the outgoing flux is an upper limit."
+            @info "Sulfur vapour S2 to S8 in equilibrium. S3 to S8 have no opacity data, so the fluxes leave out the light that they absorb."
         end
 
         # store condensates
