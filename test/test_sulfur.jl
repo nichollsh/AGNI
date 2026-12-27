@@ -17,6 +17,15 @@ const RAU_TABLES = [ 2  8.540 0.280 -0.790 31.20  54.40
                      8 42.670 0.860 -5.110 24.32 102.76 ]
 const R_CAL = 8.314462618 / 4.184   # gas constant [cal K-1 mol-1]
 
+# Where the rising function `f` passes `target`, by bisection between `lo` and `hi`
+function bisect(f, target, lo, hi)
+    for _ in 1:200
+        mid = (lo + hi) / 2
+        f(mid) > target ? (hi = mid) : (lo = mid)
+    end
+    return lo
+end
+
 # Enthalpy [cal mol-1] and entropy at 1 atm [cal K-1 mol-1] of the molecules S2 to S8
 function sulfur_h_s(T)
     k, a, b, c, h0, s0 = eachcol(RAU_TABLES)
@@ -32,12 +41,7 @@ function count_vapour(T, P, x)
     lnK = @. -((h - T * s) - k / 2 * (h[1] - T * s[1])) / (R_CAL * T)
     pressures(y) = @. 101325.0 * exp(lnK + k / 2 * y)
     total(y) = sum(pressures(y) .* (1 .+ k ./ 2 .* (1 - x) / x))
-    lo, hi = -200.0, log(P / 101325.0)
-    for _ in 1:200
-        mid = (lo + hi) / 2
-        total(mid) > P ? (hi = mid) : (lo = mid)
-    end
-    p = pressures(lo)
+    p = pressures(bisect(total, P, -200.0, log(P / 101325.0)))
     return p, P * x / sum(k ./ 2 .* p)
 end
 
@@ -149,14 +153,12 @@ end
     # -------------
     @testset "boiling_point" begin
         psat(T) = sulfur.sulfur_saturation(T)[2] / sulfur._fugacity_coeff(T, sulfur._psat_liquid(T))
-        lo, hi = 600.0, 900.0
-        for _ in 1:60
-            mid = (lo + hi) / 2
-            psat(mid) > 101325.0 ? (hi = mid) : (lo = mid)
+        @test isapprox(bisect(psat, 101325.0, 600.0, 900.0), 717.824; atol=1.0)
+        # fugacity coefficients from the roots of the cubic equation in separate code; without the
+        #    acentric factor they are 0.9 to 1.3 % larger from 1000 to 1262 K
+        for (T, ϕ) in ((717.8, 0.9887690021), (1000.0, 0.9029892629), (1200.0, 0.7552327650), (1262.0, 0.6952729207))
+            @test isapprox(sulfur._fugacity_coeff(T, sulfur._psat_liquid(T)), ϕ; rtol=1e-8)
         end
-        @test isapprox(lo, 717.824; atol=1.0)
-        # a gas is less volatile than its ideal form, but only a little at 1 atm
-        @test 0.9 < sulfur._fugacity_coeff(717.8, 101325.0) < 1.0
         # critical point
         @test isapprox(sulfur._psat_liquid(1313.0), 179.7 * 101325.0; rtol=1e-12)
     end
@@ -214,6 +216,25 @@ end
     end
 
     # -------------
+    # Dew temperature: the inverse of the saturation, also for a gas of sulfur alone
+    # -------------
+    @testset "dew_temperature" begin
+        for (P, x) in ((1e3, 1.0), (101325.0, 1.0), (1e6, 1.0), (1e5, 0.3), (3e6, 0.58))
+            T = sulfur.sulfur_dew_temperature(P, x)
+            @test isapprox(sum(count_vapour(T, P, x)[1]), sulfur.sulfur_saturation(T)[2]; rtol=1e-6)
+        end
+
+        # water in sulfur gas condenses where its true pressure is saturated, at any present temperature
+        P, mf = 1e5, Dict("S2" => 0.5, "H2O" => 0.5)
+        warm, cold = (sulfur_column(; mf=mf, T=T) for T in (900.0, 350.0))
+        Tdew = atmosphere.dew_temperature(warm, "H2O", P, 20)
+        @test Tdew == atmosphere.dew_temperature(cold, "H2O", P, 20)
+        n = count_vapour(Tdew, P, 0.5)[2]
+        @test n < 0.7
+        @test isapprox(0.5 * P / n, species.get_Psat(warm.gas_dat["H2O"], Tdew); rtol=0.02)
+    end
+
+    # -------------
     # True pressure of a given amount of sulfur
     # -------------
     @testset "sulfur_pressure" begin
@@ -237,6 +258,23 @@ end
                 @test all(getfield(on, f) .=== getfield(off, f))
             end
             @test all(on.layer_n .=== 1.0) && all(on.layer_δ .=== 1.0) && all(on.layer_S2 .=== 1.0)
+        end
+        # rain at the ground and aloft, and evaporation, without sulfur
+        rain = map((true, false)) do on
+            a = sulfur_column(; mf=Dict("S2" => 0.0, "N2" => 0.62, "H2O" => 0.38), on=on, T=350.0, p_surf=1.2345678,
+                                condensates=["H2O", "S2"], evap_efficiency=1.0, real_gas=true)
+            @. a.tmp = 350.0 * (a.p / a.p_boa)^0.15
+            chemistry._sat_surf!(a)
+            chemistry._sat_aloft!(a)
+            return a
+        end
+        @test rain[1].p_boa < 1.2e5 && sum(rain[1].cond_yield["H2O"]) > 0
+        for f in (:p, :layer_μ, :layer_cp, :layer_ρ, :r)
+            @test all(getfield(rain[1], f) .=== getfield(rain[2], f))
+        end
+        for g in ("N2", "H2O")
+            @test all(rain[1].gas_vmr[g] .=== rain[2].gas_vmr[g])
+            @test all(rain[1].cond_yield[g] .=== rain[2].cond_yield[g])
         end
         # with sulfur in the gas and the setting off, the gas stays S2
         off = sulfur_column(on=false)
@@ -298,12 +336,8 @@ end
         # temperature with the entropy of the surface, by bisection
         S0 = mixture_entropy(1000.0, on.p_boa, 0.3, cd)
         for i in (1, 100, 200, 300)
-            lo, hi = 100.0, 1100.0
-            for _ in 1:60
-                mid = (lo + hi) / 2
-                mixture_entropy(mid, on.p[i], 0.3, cd) > S0 ? (hi = mid) : (lo = mid)
-            end
-            @test isapprox(on.tmp[i], lo; rtol=5e-3)
+            T_S0 = bisect(T -> mixture_entropy(T, on.p[i], 0.3, cd), S0, 100.0, 1100.0)
+            @test isapprox(on.tmp[i], T_S0; rtol=5e-3)
         end
     end
 
@@ -320,10 +354,13 @@ end
             cd = species.get_Cp(on.gas_dat["N2"], 900.0) * on.gas_dat["N2"].mmw / 4.184
             for i in (20, 100, 190)
                 @test on.mask_c[i]
-                # gradient that the scheme used, from the convective speed
+                # buoyancy of a parcel: its change in density is δ times its change in temperature
+                T, P, e = on.tmpl[i], on.pl[i], 1e-4
+                δ = 1 + log(count_vapour(T * exp(e), P, 0.3)[2] / count_vapour(T * exp(-e), P, 0.3)[2]) / 2e
                 Hp = (on.layer_Hp[i] + on.layer_Hp[i-1]) / 2
-                grad = 0.3 - (on.w_conv[i] / on.λ_conv[i])^2 * Hp / on.gl[i]
-                @test isapprox(grad, count_adiabat(on.tmpl[i], on.pl[i], 0.3, cd); rtol=2e-3)
+                grad = 0.3 - (on.w_conv[i] / on.λ_conv[i])^2 * Hp / (on.gl[i] * δ)
+                @test δ > (i == 190 ? 1.4 : 1.0)
+                @test isapprox(grad, count_adiabat(T, P, 0.3, cd); rtol=2e-3)
             end
         end
     end
@@ -335,6 +372,7 @@ end
         on = sulfur_column(condensates=["S2"], nlev=60)
         @. on.tmp = 900.0 * (on.p / on.p_boa)^0.12
         @. on.tmpl = 900.0 * (on.pl / on.p_boa)^0.12
+        μ_0 = on.layer_μ[end]
         chemistry.calc_composition!(on, false, false, true)
         rain = findall(on.gas_sat["S2"] .& (on.cond_yield["S2"] .> 0))
         @test length(rain) > 10
@@ -345,6 +383,14 @@ end
             @test isapprox(sum(p), sulfur.sulfur_saturation(on.tmp[i])[2]; rtol=1e-6)
             @test isapprox(on.layer_n[i], n; rtol=1e-6)
             @test isapprox(on.gas_vmr["N2"][i], 1 - x; rtol=1e-9)
+        end
+
+        # mass of the rain: the sulfur that a layer loses, per mass of its first composition. The
+        #    rain changes the height and so the gravity of the layer a little.
+        for i in rain
+            x_0 = i == on.nlev_c ? 0.3 : min(0.3, minimum(on.gas_vmr["S2"][i+1:end]))
+            lost = on.gas_dat["S2"].mmw * on.p[i] * (x_0 - on.gas_vmr["S2"][i])
+            @test isapprox(on.cond_yield["S2"][i], lost / (on.g[i] * μ_0); rtol=1e-3)
         end
 
         # rain that evaporates fills a layer to the same limit
@@ -376,6 +422,11 @@ end
                 @test on.gas_sat["H2O"][i]
                 @test n < 0.8
                 @test isapprox(x_w * on.p[i] / n, species.get_Psat(on.gas_dat["H2O"], on.tmp[i]); rtol=1e-6)
+                # the cold trap leaves each layer the water of the layer below
+                x_0 = i == 15 ? 0.7 : on.gas_vmr["H2O"][i+1]
+                μ_0 = 0.3 * on.gas_dat["S2"].mmw + 0.7 * on.gas_dat["H2O"].mmw
+                rain = on.gas_dat["H2O"].mmw * on.p[i] * (x_0 - x_w) / (on.g[i] * μ_0)
+                @test isapprox(on.cond_yield["H2O"][i], rain; rtol=1e-3)
             end
         end
     end
@@ -394,17 +445,24 @@ end
         x = on.gas_vmr["S2"][end]
         @test isapprox(sum(on.gas_vmr[g][end] for g in on.gas_names), 1.0; rtol=1e-9)
         @test isapprox(sum(count_vapour(900.0, on.p_boa, x)[1]), B; rtol=1e-6)
-        # mass of the liquid from the S2 equivalents that leave the gas
-        dE = 0.4 * 1e7 / n - sulfur.sulfur_saturation(900.0)[1]
-        μ = 0.4 * on.gas_dat["S2"].mmw + 0.6 * on.gas_dat["N2"].mmw
-        @test isapprox(on.ocean_tot["S2"], dE / 10.0 * on.gas_dat["S2"].mmw / (μ / n); rtol=1e-6)
+        # sulfur in the gas and the liquid is the sulfur of the start [kg m-2]
+        sulfur_mass(y, P) = P / 10.0 * y * on.gas_dat["S2"].mmw / (y * on.gas_dat["S2"].mmw + (1 - y) * on.gas_dat["N2"].mmw)
+        @test isapprox(sulfur_mass(x, on.p_boa) + on.ocean_tot["S2"], sulfur_mass(0.4, 1e7); rtol=1e-9)
+
+        # a gas of sulfur alone keeps its mass, also where almost all of it freezes
+        for (T, p_surf) in ((900.0, 100.0), (900.0, 12.0), (200.0, 100.0))
+            pure = sulfur_column(mf=Dict("S2" => 1.0), condensates=["S2"], T=T, p_surf=p_surf)
+            @test chemistry._sat_surf!(pure)
+            @test isapprox(pure.p_boa / 10.0 + pure.ocean_tot["S2"], p_surf * 1e4; rtol=1e-9)
+            @test isapprox(pure.gas_vmr["S2"][end], 1.0; rtol=1e-12)
+        end
 
         # a dry surface without liquid does not change
         dry = sulfur_column(condensates=["S2"], p_surf=1.0)
         chemistry._sat_surf!(dry)
         @test isapprox(dry.p_boa, 1e5; rtol=1e-12)
         @test isapprox(dry.gas_vmr["S2"][end], 0.3; rtol=1e-12)
-        @test dry.ocean_tot["S2"] == 0
+        @test 0 <= dry.ocean_tot["S2"] < 1e-6
     end
 
     # -------------
@@ -424,6 +482,17 @@ end
                                         energy.eval_exchange_coeff(off.r[end] - off.rp, off.surf_roughness); rtol=1e-9)
         # mean particle mass at the exobase
         @test isapprox(diagnostics._mfp_over_H(on, 1)[3], on.layer_μ[1] / on.layer_n[1] / 6.02214076e23; rtol=1e-8)
+        # collisions at the exobase: all sulfur molecules have the diameter of S2
+        n_1 = on.layer_n[1]
+        σ(gas) = pi * on.gas_dat[gas].particle_d^2
+        @test isapprox(diagnostics._mfp_over_H(on, 1)[2], (0.7 / n_1) * σ("N2") + (1 - 0.7 / n_1) * σ("S2"); rtol=1e-9)
+        # line-by-line profile: true mole fractions [ppmv], S2 without S3 to S8
+        mkpath(on.rfm_work)
+        rfm.write_profile(on)
+        text = read(joinpath(on.rfm_work, "profile.atm"), String)
+        for (gas, x) in (("N2", 0.7 / n), ("S2", 0.3 * on.layer_S2[end] / n))
+            @test isapprox(parse(Float64, split(split(text, "*$gas [ppmv]\n")[2])[1]), 1e6x; rtol=1e-3)
+        end
         # dew point of sulfur in a prescribed profile
         cold = sulfur_column(T=500.0)
         @test setpt.saturation!(cold, "S2")
@@ -435,6 +504,8 @@ end
     # Combinations that would lose atoms or count heat twice are refused
     # -------------
     @testset "refused_settings" begin
+        # without sulfur the option has no effect, so nothing is refused
+        @test !isnothing(sulfur_column(mf=Dict("N2" => 1.0), mlt_criterion='l'))
         @test isnothing(sulfur_column(mf=Dict("S2" => 0.3, "S8" => 0.1, "N2" => 0.6)))
         @test isnothing(sulfur_column(mlt_criterion='l'))
         @test !isnothing(sulfur_column(mf=Dict("S2" => 0.3, "S8" => 0.1, "N2" => 0.6), on=false))

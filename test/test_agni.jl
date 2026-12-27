@@ -540,9 +540,15 @@ end
         end
     end
 
-    for bad in ((; chemistry=true), (; latent_heat=true, rainout=true), (; convection_crit="l"))
+    # partial pressures as an input would need the split into S2 to S8
+    pressures = _sulfur_cfg(; sulfur_vapour=true)
+    delete!(pressures["composition"], "vmr_dict"); delete!(pressures["composition"], "p_surf")
+    pressures["composition"]["p_dict"] = Dict("S2" => 3.0, "N2" => 7.0)
+    bad = [_sulfur_cfg(; sulfur_vapour=true, kw...) for kw in
+                ((; chemistry=true), (; latent_heat=true, rainout=true), (; convection_crit="l"))]
+    for cfg in (bad..., pressures)
         logs, ok = Test.collect_test_logs() do
-            AGNI.run_from_config(_sulfur_cfg(; sulfur_vapour=true, bad...))
+            AGNI.run_from_config(cfg)
         end
         @test !ok
         @test any(occursin("sulfur_vapour", l.message) for l in logs if l.level == Logging.Error)
