@@ -147,7 +147,7 @@ Parameters that describe how the model should treat the physics.
 | `load_all_opacities` | Load all gases in the spectral file (true, the default), or only the gases in the atmosphere (false); see [Configuring AGNI](@ref). Always true when `chemistry` is enabled. |
 | `grey_lw`         | Grey opacity [m2/kg] of longwave (thermal) radiation. Used when `input_sf="greygas"`. |
 | `grey_sw`         | Grey opacity [m2/kg] of shortwave (stellar) radiation. Used when `input_sf="greygas"`. |
-| `real_gas      `  | Use real-gas equation(s) of state where possible (true/false). |
+| `real_gas      `  | Use real-gas equations of state where available (true/false). Below 100 Pa all gases follow the ideal gas law. |
 | `thermo_funct  `  | Use temperature-dependent thermodynamic properties (true/false). |
 | `sensible_heat `  | Include turbulent sensible heat transport at the surface (true/false). |
 | `conduction    `  | Include thermal conductive heat transport (true/false). |

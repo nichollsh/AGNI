@@ -299,34 +299,39 @@ const lookup_rho = AGNI.consts._lookup_rho
         @test test_pass
     end
 
+    # Below 100 Pa the ideal gas law applies even on the condensed side of the phase boundary.
     @testset "density_is_ideal_below_100_pa" begin
         for formula in ("H2", "H2O", "CO2")
             gas = species.load_gas("$RES_DIR/thermodynamics/", formula, true, true)
             @test !gas.fail && gas.eos != species.EOS_IDEAL
-            # At 1000 K all three gases are vapours across the pressure interval.
-            for p in (1e-5, 1.0, 50.0, prevfloat(100.0))
-                ideal = p * gas.mmw / (1000.0 * AGNI.consts.R_gas)
-                @test density.calc_rho_gas(1000.0, p, gas) === ideal
+            for t in (200.0, 250.0, 1000.0), p in (1e-5, 1.0, 50.0, prevfloat(100.0)), m in 1:4
+                rho = density.calc_rho_gas(t, p, gas; phs_method=m)
+                @test isapprox(rho * AGNI.consts.R_gas * t / gas.mmw, p; rtol=1e-12)
             end
+            # At 1000 K all three gases are vapours across the pressure interval.
             for p in (100.0, nextfloat(100.0), 1e3, 1e5)
                 tabulated = 10.0 ^ gas.eos_I(1000.0, log10(p))
                 @test density.calc_rho_gas(1000.0, p, gas) === tabulated
             end
-            # A flat continuation below the table gives a different density.
             @test !isapprox(10.0 ^ gas.eos_I(1000.0, -5.0),
                             density._rho_ideal(1000.0, 1e-5, gas.mmw); rtol=0.01)
-        end
-    end
 
-    @testset "ideal_density_precedes_phase_selection" begin
-        water = species.load_gas("$RES_DIR/thermodynamics/", "H2O", true, true)
-        @test !water.fail && water.eos != species.EOS_IDEAL
-        for p in (1.0, 50.0, prevfloat(100.0))
-            @test !species.is_vapour(water, 200.0, p; phs_εlogp=-density.PHS_DLOGP_DEFAULT)
-            ideal = p * water.mmw / (200.0 * AGNI.consts.R_gas)
-            for method in 1:4
-                @test density.calc_rho_gas(200.0, p, water; phs_method=method) === ideal
+            # At 250 K the shifted water pressure lies inside the table and below 50 Pa.
+            formula == "H2O" || continue
+            anchor = gas.sat_I(250.0) - density.PHS_DLOGP_DEFAULT
+            @test gas.log10prs_min < anchor < log10(50.0)
+            @test !species.is_vapour(gas, 250.0, 50.0; phs_εlogp=-density.PHS_DLOGP_DEFAULT)
+            shifted = gas.eos_I(250.0, anchor)
+            for p in (100.0, nextfloat(100.0))
+                ideal = p * gas.mmw / (250.0 * AGNI.consts.R_gas)
+                scaled = 10.0 ^ (shifted + log10(p) - anchor)
+                @test !isapprox(scaled, ideal; rtol=1e-4)
+                @test density.calc_rho_gas(250.0, p, gas; phs_method=1) === 10.0 ^ gas.eos_I(250.0, log10(p))
+                @test density.calc_rho_gas(250.0, p, gas; phs_method=2) === ideal
+                @test density.calc_rho_gas(250.0, p, gas; phs_method=3) === 10.0 ^ shifted
+                @test density.calc_rho_gas(250.0, p, gas) === scaled
             end
+            @test_throws ErrorException density.calc_rho_gas(250.0, 100.0, gas; phs_method=99)
         end
     end
 
@@ -413,8 +418,8 @@ const lookup_rho = AGNI.consts._lookup_rho
     @testset "vdw_EOS" begin
         vdw_CO2::species.Gas_t = species.load_gas("$RES_DIR/thermodynamics/", "CO2", true, true)
         t_test = [200.0,  300.0, 500.0,   1273.0,  3200.0] # Tested values of temperature [K]
-        p_test = [1e0,    1e3,   1e5,     1e7,     1e8]    # Tested values of pressure [Pa]
-        v_expt = [2.6465333190669653e-5, 0.017644297244863345, 1.0597595155879878, 41.19090754552491, 147.5212980424141]
+        p_test = [1e2,    1e3,   1e5,     1e7,     1e8]    # Tested values of pressure [Pa]
+        v_expt = [0.0026465611105756623, 0.017644297244863345, 1.0597595155879878, 41.19090754552491, 147.5212980424141]
         v_obs  = zero(p_test)
         test_pass = true
         for i in 1:5
@@ -490,9 +495,7 @@ const lookup_rho = AGNI.consts._lookup_rho
 
 
     # -------------
-    # Test calc_rho_mix against the H2O+H2 scenario to verify Amagat's law directly for
-    # every phs_method, and checks the low-pressure limit where all
-    # methods must agree and approach the ideal-gas mixture density.
+    # Check Amagat's law for water and hydrogen at the total pressure of the mixture.
     # -------------
     @testset "calc_rho_mix_amagat_law_holds_across_phs_methods" begin
         aqua_H2O::species.Gas_t = species.load_gas("$RES_DIR/thermodynamics/", "H2O", true, true)
@@ -517,17 +520,20 @@ const lookup_rho = AGNI.consts._lookup_rho
             @test isapprox(rho_mix, rho_amagat; rtol=1e-9)
         end
 
-        # At 1 Pa the ideal gas law applies to both components for every phase method.
-        prs_lo::Float64 = 1.0
-        rho_mix_lo = [density.calc_rho_mix([aqua_H2O, cms19_H2], vmr, tmp, prs_lo, mmw;
-                                                phs_method=m, phs_dlogp=0.3) for m in 1:4]
-        for m in 2:4
-            @test isapprox(rho_mix_lo[m], rho_mix_lo[1]; rtol=1e-9)
+        # Both partial pressures are below 100 Pa, but the total pressure is 120 Pa.
+        @test all(vmr .* 120.0 .< 100.0)
+        water = 10.0 ^ aqua_H2O.eos_I(2500.0, log10(120.0))
+        hydrogen = 10.0 ^ cms19_H2.eos_I(2500.0, log10(120.0))
+        tabulated = 1.0 / (mmr_h2o/water + mmr_h2/hydrogen)
+        @test !isapprox(tabulated, 120.0 * mmw / (AGNI.consts.R_gas * 2500.0); rtol=0.1)
+        @test density.calc_rho_mix([aqua_H2O, cms19_H2], vmr, 2500.0, 120.0, mmw) === tabulated
+
+        prs_lo = 1.0
+        rho_ideal_mix = prs_lo * mmw / (AGNI.consts.R_gas * tmp)
+        for m in 1:4
+            rho = density.calc_rho_mix([aqua_H2O, cms19_H2], vmr, tmp, prs_lo, mmw; phs_method=m)
+            @test isapprox(rho, rho_ideal_mix; rtol=1e-12)
         end
-        rho_ideal_h2o = density._rho_ideal(tmp, prs_lo, aqua_H2O.mmw)
-        rho_ideal_h2  = density._rho_ideal(tmp, prs_lo, cms19_H2.mmw)
-        rho_ideal_mix = 1.0 / (mmr_h2o/rho_ideal_h2o + mmr_h2/rho_ideal_h2)
-        @test isapprox(rho_mix_lo[1], rho_ideal_mix; rtol=1e-12)
     end
 
 

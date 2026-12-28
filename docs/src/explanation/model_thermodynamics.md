@@ -1,5 +1,7 @@
 # Thermodynamics and EOS
 
+AGNI calculates the density of each gas at the temperature and total pressure of the layer. The composition determines how much each gas contributes to the mixture density and heat capacity.
+
 ## Gas densities
 
 The density of the gas mixture is calculated using Amagat's additive volume law to combine the densities of the individual components. You can read more about the validity and usage of this formulation here: [magyar_eos_2014, bradley_experimental_2018, magyar_mixing_2013, magyar_ethane_2015](@citet).
@@ -12,6 +14,13 @@ The mixture density is then found from
 ```
 That is, the *specific volumes* of the individual components are added and weighted by their mass fraction, with every component's density $\rho_j$ evaluated at the full mixture temperature and total pressure (**not its own partial pressure**).
 
+The mean molecular weight of the mixture is the mole-fraction-weighted average of the individual gas molecular weights $\mu_j$:
+```math
+\mu = \sum_j x_j \, \mu_j
+```
+
+### Equation of state of each gas
+
 Densities of individual gas components are calculated using one of several equations of state:
 
 * The **Van der Waals** equation of state is the default for most gases, accounting for intermolecular attractions and excluded volume [Kontogeorgis_TakingAnot_2019](@citep).
@@ -19,16 +28,19 @@ Densities of individual gas components are calculated using one of several equat
 * The [chabrier_eos_2019](@citet) EOS is used for hydrogen.
 * For any gas not covered by the above, AGNI falls back to the ideal gas EOS: $\rho = p \mu / (R T)$.
 
-Below a total pressure of 100 Pa, AGNI uses the ideal gas law for every component, regardless of `phs_method`. This prevents density from staying constant below the lowest tabulated pressure. The ideal gas law uses each molecule’s molar mass and does not account for thermal dissociation.
+### Density below 100 Pa
 
-At 100 Pa and above, AGNI uses the selected equation of state and phase treatment. The density can jump at this boundary. For example, at 2000 K the density drops by about 2.7% for hydrogen and 3.6% for water as pressure rises across 100 Pa. At higher temperatures the hydrogen table can still give very low densities at 100 Pa.
+Below 100 Pa total pressure, AGNI uses the ideal gas law for every gas. At fixed temperature the tables give a constant density below their lower limit of 1 Pa. The hydrogen table also gives unreliable densities near that limit. At 1 Pa and 1000 K it gives 4.1 times the ideal gas density.
 
-Real-gas equations of state are tabulated in $(T, \log_{10}p)$ space and interpolated at runtime. Evaluating a tabulated EOS exactly at a phase boundary is numerically discontinuous, since the table will transition abruptly from vapour- and condensate-values for density. AGNI handles this with a configurable scheme (`phs_method`) that either evaluates the table directly, falls back to the ideal-gas law on the condensed side, or uses a 'metastable EOS' approach which evaluates the EOS at a small distance (in $\log_{10}p$ space) from the saturation curve and extrapolates smoothly into the vapour region, so that the resulting density remains numerically well-behaved and differentiable.
+The ideal gas law uses the molar mass of the intact molecule, so it omits thermal dissociation. At 100 Pa the calculation returns to the selected equation of state. As pressure rises across this boundary at 2000 K, density drops by 2.7% for hydrogen and 3.6% for water. At 3000 K the drops reach 69.8% and 65.7%, respectively.
 
-The mean molecular weight of the mixture is the mole-fraction-weighted average of the individual gas molecular weights $\mu_j$:
-```math
-\mu = \sum_j x_j \, \mu_j
-```
+### Density near saturation
+
+At 100 Pa and above, AGNI interpolates real-gas tables in $(T, \log_{10}p)$. Near saturation a table can give the density of the condensate when the model needs the density of the vapour.
+
+The default method reads the table at the layer pressure up to about half the saturation pressure (0.3 dex below saturation). Above this reference pressure it scales the reference density in proportion to pressure, up to the tabulated density at the actual pressure. If the reference pressure lies below the table, the method uses the ideal gas law instead.
+
+The Julia argument `phs_method` of `density.calc_rho_gas` selects this method (4) or one of three alternatives. Beyond the reference pressure, method 1 reads the table directly, method 2 uses the ideal gas law and method 3 holds the density at the reference pressure, limited to the table range. For water at 200 K, methods 1 and 3 jump from about 0.00108 kg/m³ just below 100 Pa to 926 kg/m³ at 100 Pa. The default method gives the ideal gas density on both sides in this case.
 
 ## Heat capacity
 
