@@ -577,7 +577,8 @@ end
     # pressures (as in make_transparent!), below and above 1 Pa.
     @testset "concentrated_levels_are_ordered_and_keep_both_ends" begin
         for (p_toa, p_boa) in ((1e-5, 6e2), (1e-5, 7.3e6), (1e-5, 2.3e10), (1e-5, 1.1e-5),
-                                (10.0, 10.0011), (1e5, 1.001e5), (1e5, 1.2e5), (1e-140, 1e5)),
+                                (10.0, 10.0011), (1e5, 10.0^(5/0.9999)), (1e5, 1.001e5),
+                                (1e5, 1.2e5), (1e-140, 1e5)),
                 nlev in (15, 72, 200),
                 density in (1.0, 1.0+1e-12, 5.5, atmosphere.SURF_LEVEL_DENSITY_MAX)
             atmos = _pgrid(p_boa, nlev, density; p_toa=p_toa)
@@ -617,6 +618,10 @@ end
             n = 1 + 4.5*(2/9 + 7/9*S(x_mid+0.6))
             @test isapprox((dense[2]-dense[1]) / (dense[i+1]-dense[i]), n; rtol=1e-2)
         end
+
+        # A column of 0.6 dex ends halfway up the last step, so S goes from 0.5 to 1
+        short = diff(log10.(_pgrid(1e6, 200, 5.5; p_toa=10.0^5.4).pl))
+        @test isapprox(short[1] / short[end-3], 5.5 / (1 + 4.5*(2/9 + 7/9*0.5)); rtol=2e-2)
 
         # A surface pressure 100 times lower moves the dense layers with it
         lower = log10.(_pgrid(1e4, 200, 5.5).pl)
