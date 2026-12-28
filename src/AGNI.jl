@@ -572,6 +572,8 @@ module AGNI
                                 use_all_vols      = use_all_vols,
                                 use_all_gases     = use_all_gases,
                                 surf_roughness=roughness, surf_windspeed=windspeed,
+                                surf_level_density = Float64(get(cfg["execution"], "surf_level_density",
+                                                                atmosphere.CFG_surf_level_density)),
                                 skin_d=skin_d, skin_k=skin_k, tmp_magma=tmp_magma,
                                 target_olr=target_olr,
                                 flux_int=flux_int,

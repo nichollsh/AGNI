@@ -37,6 +37,7 @@ module atmosphere
     const CFG_tmp_ceiling::Float64      = 2e4
     const CFG_surf_roughness::Float64   = 0.01  # [m], see https://arxiv.org/pdf/2608.21549
     const CFG_surf_windspeed::Float64   = 2.0
+    const CFG_surf_level_density::Float64 = 1.0     # evenly spaced levels
     const CFG_col_lat::Float64          = 0.0
     const CFG_col_lon::Float64          = 0.0
     const CFG_axial_period::Float64     = 1e9   # big default number for rotation period [s]
@@ -118,6 +119,7 @@ module atmosphere
     const PRESSURE_RATIO_MIN::Float64   = 1.0001    # minimum p_boa/p_toa ratio
     const PRESSURE_FACT_BOT::Float64    = 0.6       # Pressure factor at bottom layer
     const PRESSURE_FACT_TOP::Float64    = 0.8      # Pressure factor at top layer
+    const SURF_LEVEL_DENSITY_MAX::Float64 = 20.0    # maximum density of levels at the surface
 
     # Enum of available radiative transfer schemes
     @enum RTSCHEME RT_SOCRATES=1 RT_GREYGAS=2
@@ -194,6 +196,7 @@ module atmosphere
         # Pressure-temperature grid (with i=1 at the top of the model)
         nlev_c::Int64           # Cell centre (count)
         nlev_l::Int64           # Cell edge (count)
+        surf_level_density::Float64     # Density of levels in log(p) at the surface, relative to the top
         p_oboa::Float64         # Pressure at bottom [Pa], original
         p_boa::Float64          # Pressure at bottom [Pa], calculated
         p_toa::Float64          # Pressure at top [Pa]
@@ -683,6 +686,7 @@ module atmosphere
     - `tmp_floor::Float64`              temperature floor [K].
     - `surf_roughness::Float64`         surface roughness length scale [m]
     - `surf_windspeed::Float64`         surface wind speed [m s-1].
+    - `surf_level_density::Float64`     density of levels in log(p) at the surface, relative to the top (1 to 20).
     - `Kzz_kbreak::Float64`             reference eddy diffusion coefficient, SI units [m2 s-1]
     - `Kzz_pbreak::Float64`             reference pressure for Kzz break point [Pa]
     - `Kzz_floor::Float64`              minimum Kzz value used for filling [m2 s-1]
@@ -756,6 +760,7 @@ module atmosphere
                     tmp_ceiling::Float64 =      CFG_tmp_ceiling,
                     surf_roughness::Float64 =   CFG_surf_roughness,
                     surf_windspeed::Float64 =   CFG_surf_windspeed,
+                    surf_level_density::Float64 = CFG_surf_level_density,
                     Kzz_kbreak::Float64 =       CFG_Kzz_kbreak,
                     Kzz_pbreak::Float64 =       CFG_Kzz_pbreak,
                     Kzz_floor::Float64 =        CFG_Kzz_floor,
@@ -1005,6 +1010,10 @@ module atmosphere
         atmos.nlev_c         =  nlev_centre
         atmos.nlev_l         =  atmos.nlev_c + 1
         _check_range("Number of levels", atmos.nlev_c; min=NLEV_minimum) || return false
+        # NaN would pass the range check
+        atmos.surf_level_density = isnan(surf_level_density) ? 0.0 : surf_level_density
+        _check_range("Surface level density", atmos.surf_level_density;
+                            min=1.0, max=SURF_LEVEL_DENSITY_MAX) || return false
 
         atmos.tmp_surf =        max(tmp_surf, atmos.tmp_floor)
         atmos.grav_surf =       max(1.0e-7, gravity)
@@ -1776,10 +1785,39 @@ module atmosphere
 
 
     """
+    **Concentrate pressure levels towards the surface.**
+
+    Moves the levels between the first and the second-to-last one, which stay in place, such
+    that their density in log10(p) rises smoothly from 1 at the top of the model to `density`
+    at the surface. 2/9 of the rise lies 3 dex above the second-to-last level, and the rest
+    0.6 dex above it.
+
+    Arguments:
+    - `pl::Array{Float64,1}`        log10 pressure at evenly spaced cell-edges, increasing.
+    - `density::Float64`            density of levels at the surface, relative to the top.
+    """
+    function concentrate_levels!(pl::Array{Float64,1}, density::Float64)
+        # Distance to the surface [dex]
+        x = collect(Float64, range(start=pl[1]-pl[end-1], stop=0.0, length=20001))
+
+        # Cumulative count of levels. Each smooth step is 0.2 dex wide
+        ramp(y) = 0.5 * (y + 0.2*log(cosh(y/0.2)))
+        cumul   = @. x + (density-1.0) * (2/9*ramp(x+3.0) + 7/9*ramp(x+0.6))
+
+        # Keep the count of levels above each level, as a fraction of the whole
+        frac = @. (pl[2:end-2] - pl[1]) / (pl[end-1] - pl[1])
+        x_of_cumul = interpolate((cumul,), x, Gridded(Linear()))
+        pl[2:end-2] .= pl[end-1] .+ x_of_cumul.(cumul[1] .+ frac .* (cumul[end]-cumul[1]))
+
+        return nothing
+    end
+
+    """
     **Generate pressure grid.**
 
     Almost equally log-spaced between p_boa and p_boa. The near-boundary layers
     are smaller than they would be on an equally log-spaced grid, to avoid numerics.
+    Levels are concentrated towards the surface when `atmos.surf_level_density` exceeds 1.
 
     Arguments:
     - `atmos::Atmos_t`              the atmosphere struct instance to be used.
@@ -1814,6 +1852,11 @@ module atmosphere
         atmos.pl[1:end-2] .= collect(Float64, range( start=atmos.pl[1],
                                                             stop=p_mid,
                                                             length=atmos.nlev_l-2))
+
+        # Concentrate levels towards the surface
+        if atmos.surf_level_density > 1.0
+            concentrate_levels!(atmos.pl, atmos.surf_level_density)
+        end
 
         # Set cell-centres at midpoint of cell-edges
         atmos.p[1:end] .= 0.5 .* (atmos.pl[1:end-1] .+ atmos.pl[2:end])
