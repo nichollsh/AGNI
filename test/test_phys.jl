@@ -299,6 +299,25 @@ const lookup_rho = AGNI.consts._lookup_rho
         @test test_pass
     end
 
+    # Dilute gas follows the ideal gas law up to the first tabulated pressure in use.
+    @testset "density_is_ideal_below_100_pa" begin
+        for formula in ("H2", "H2O", "CO2")
+            gas = species.load_gas("$RES_DIR/thermodynamics/", formula, true, true)
+            @test !gas.fail && gas.eos != species.EOS_IDEAL
+            # At 1000 K all three gases are vapours across the pressure interval.
+            for p in (1e-5, 1.0, 50.0, prevfloat(100.0))
+                ideal = p * gas.mmw / (1000.0 * AGNI.consts.R_gas)
+                @test density.calc_rho_gas(1000.0, p, gas) === ideal
+            end
+            for p in (100.0, nextfloat(100.0), 1e3, 1e5)
+                tabulated = 10.0 ^ gas.eos_I(1000.0, log10(p))
+                @test density.calc_rho_gas(1000.0, p, gas) === tabulated
+            end
+            @test !isapprox(10.0 ^ gas.eos_I(1000.0, -5.0),
+                            density._rho_ideal(1000.0, 1e-5, gas.mmw); rtol=0.01)
+        end
+    end
+
     # -------------
     # Test AQUA equation of state (phs_method=2)
     # This method switches to ideal gas in the condensed region
@@ -329,7 +348,7 @@ const lookup_rho = AGNI.consts._lookup_rho
     @testset "AQUA_EOS_PHSMETHOD3" begin
         aqua_H2O::species.Gas_t = species.load_gas("$RES_DIR/thermodynamics/", "H2O", true, true)
         t_test = [200.0,  300.0, 500.0,   1273.0,  3200.0] # Tested values of temperature [K]
-        p_test = [1e0,    1e3,   1e5,     1e7,     1e8]    # Tested values of pressure [Pa]
+        p_test = [1e2,    1e3,   1e5,     1e7,     1e8]    # Tested values of pressure [Pa]
         v_expt = [926.1211619878637, 0.007227415287350509, 0.43521435354778626, 17.02216182825162, 66.82013418840567]
         v_obs  = zero(p_test)
         test_pass = true
@@ -351,11 +370,11 @@ const lookup_rho = AGNI.consts._lookup_rho
     @testset "AQUA_EOS_PHSMETHOD4" begin
         aqua_H2O::species.Gas_t = species.load_gas("$RES_DIR/thermodynamics/", "H2O", true, true)
         t_test = [200.0,  300.0, 500.0,   1273.0,  3200.0] # Tested values of temperature [K]
-        p_test = [1e0,    1e3,   1e5,     1e7,     1e8]    # Tested values of pressure [Pa]
+        p_test = [1e2,    1e3,   1e5,     1e7,     1e8]    # Tested values of pressure [Pa]
 
-        # index 1 (200 K, 1 Pa) is below the table floor once shifted by phs_dlogp, so
+        # index 1 (200 K, 100 Pa) is below the table floor once shifted by phs_dlogp, so
         # the correct value is the analytic ideal-gas density, not a table lookup
-        v_expt = [density._rho_ideal(200.0, 1e0, aqua_H2O.mmw),
+        v_expt = [density._rho_ideal(200.0, 1e2, aqua_H2O.mmw),
                     0.007227415287350509, 0.43521435354778626, 17.02216182825162, 66.82013418840567]
         v_obs  = zero(p_test)
         test_pass = true
@@ -370,7 +389,7 @@ const lookup_rho = AGNI.consts._lookup_rho
         @test test_pass
 
         # test that a broken fallback returns the ice density of ~926 kg/m3
-        # at this point instead of the ~1e-5 ideal-gas value
+        # at this point instead of the ~1e-3 ideal-gas value
         wrong_condensed_fallback = 926.1211619878637
         @test !isapprox(v_obs[1], wrong_condensed_fallback; rtol=1e-3)
     end
