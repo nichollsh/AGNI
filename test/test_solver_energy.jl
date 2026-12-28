@@ -238,10 +238,10 @@ end
             return J
         end
         function jacobian!(x, J, r=zeros(n); central=true, order=2, convect=true, sol_type=1,
-                                which=fill(true, length(x)))
+                                which=fill(true, length(x)), kw...)
             return SE._calc_jac_res!(atmos, x, J, r, central, order, which,
                                         sol_type, true, false, true, true, convect, true, true,
-                                        true, easy_sf, 5.0, step_ok, code, 1e-4, 0.0, false)
+                                        true, easy_sf, 5.0, step_ok, code, 1e-4, 0.0, false; kw...)
         end
         J_ref = reference(true); J_dry = J_ref .- reference(false)
         @test maximum(abs, J_dry) > 0.5 * maximum(abs, J_ref)  # guard: convection dominates
@@ -264,6 +264,18 @@ end
         conv = vec(maximum(abs, J_dry; dims=1)) .> 1.0    # the others hold round-off
         @test conv[end-1] && conv[end]      # guard: convection reaches the ground
         @test all((abs.(J_on .- J_off .- J_dry) .< 1e-2 .* maximum(abs, J_dry; dims=1))[:, conv])
+
+        # a Jacobian which Broyden updates will reuse takes convection with the main difference
+        for central in (true, false)
+            J = zeros(n, n); r = zeros(n)
+            @test jacobian!(x, J, r; central, split_convect=false)
+            @test r == residuals(x)
+            for i in 1:n
+                dx = zeros(n); dx[i] = 1e-4 * x[i]
+                low = central ? residuals(x .- dx) : residuals(x)
+                @test J[:, i] ≈ (residuals(x .+ dx) .- low) ./ ((1 + central) * dx[i])
+            end
+        end
 
         # no column to update: the residuals are still those of the full model
         r = zeros(n)
@@ -598,6 +610,31 @@ end
         @test !any(occursin("Br", m) for m in logs_0)
         @test nrt_0 == nrt_f
         @test isapprox(tmp_0, tmp_f; rtol=1e-12)
+    end
+
+    # On a plateau the matrix from the Broyden updates has gone stale. The solver must return
+    #    to finite differences at each step, not lengthen a step that comes from this matrix.
+    @testset "broyden_updates_end_on_a_plateau" begin
+        flags(logs) = [last(split(m)) for m in logs if occursin(r"^\s+\d+\s", m)]
+        # every step which changes the cost by less than a factor of 100 counts as a plateau
+        plateau = (sol_type=3, ls_method=3, broyden=true, plateau_r=0.01)
+        ok, tmp, _, logs = _solve(; plateau..., plateau_n=1)
+        f = flags(logs)
+        n = findlast(contains("Br"), f)
+        @test ok
+        @test !isnothing(n) && n < length(f)                # Broyden steps, then no more
+        @test all(contains("C2"), f[n+1:end])
+        @test count(contains("Bx"), f) == 1
+        @test !any(contains(r"(^|-)P(-|$)"), f)
+        @test isapprox(tmp, _solve(sol_type=3, ls_method=3)[2]; atol=0.1)
+
+        # guard: with finite differences at each step a plateau still lengthens the step
+        _, _, _, logs = _solve(; plateau..., plateau_n=1, broyden=false, max_steps=10)
+        @test any(contains(r"(^|-)P(-|$)"), flags(logs))
+
+        # without the detection of plateaus the Broyden updates go on
+        _, _, _, logs = _solve(; plateau..., plateau_n=1, detect_plateau=false)
+        @test !any(contains("Bx"), flags(logs)) && any(contains("Br"), flags(logs))
     end
 
     # Thin cells at the top can need a much larger change than the dense cells below. The
