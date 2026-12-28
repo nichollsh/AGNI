@@ -314,9 +314,10 @@ module solve_energy
                     _set_tmps!(atmos, x_s, sol_type)
                     atmosphere.calc_layer_props!(atmos)
                     step_ok[] &= energy.convection!(atmos)
-                    easy_sf .* diff(atmos.flux_cdry)
+                    copy(atmos.flux_cdry)
                 end
-                @. jacob[1:atmos.nlev_c,i] += (fp - fm) / (2.0*fd_c)
+                # Difference in temperature first, so that round-off creates no heat in the column
+                jacob[1:atmos.nlev_c,i] .+= easy_sf .* diff((fp .- fm) ./ (2.0*fd_c))
             end
         end # end levels
 
