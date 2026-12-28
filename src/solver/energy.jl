@@ -908,12 +908,8 @@ module solve_energy
             elseif (step <= 2) || perturb_all || easy_step || force_full ||
                     (conv_val*perturb_trig < conv_atol + conv_rtol * c_max) ||
                     mod(step,perturb_mod)==0
-                # Update whole matrix when any of these are true:
-                #    - first step
-                #    - it was requested by the user
-                #    - easy_sf was increased
-                #    - the Broyden updates have just ended
-                #    - we are near global convergence
+                # Update the whole matrix in the first steps, on request by the user, when easy_sf
+                #    was increased or the Broyden updates have just ended, and near convergence
                 fill!(perturb, true)
             else
                 # Skip updating Jacobian where the residuals are small, so
