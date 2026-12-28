@@ -754,9 +754,9 @@ Interpolations.bounds(c::CountedInterp) = Interpolations.bounds(c.itp)
                     (four_gas,    ["H2O", "NH3"]),
                     (three_rains, ["H2O", "NH3", "SO2"]),  # NH3 raises SO2 in turn
                     (three_rains, ["SO2", "NH3", "H2O"]),
-                ], efficiency in (1.0, 0.05)
+                ], efficiency in (1.0, 0.05), coldtrap in (true, false)
             atmos = rain_column(mix, condensates, nlev; evap_efficiency=efficiency,
-                                    coldtrap=false, constg=true)
+                                    coldtrap=coldtrap, constg=true)
             fill!(atmos.tmp, 150.0)
             atmos.tmp[end] = 225.0
             atmosphere.calc_layer_props!(atmos)
