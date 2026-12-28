@@ -214,6 +214,72 @@ end
         end
     end
 
+    # _calc_jac_res! with split=true: dry convection has its own narrow difference. The
+    #    Jacobian must agree with a narrow difference of the full residuals, and the residuals
+    #    and the atmosphere must be those of the full model at x.
+    @testset "calc_jac_res_separate_derivative_of_dry_convection" begin
+        step_ok = Ref(true); code = Ref(SE.CODE_99)
+        run_jac(x, central, order, rel; convect=true, easy_sf=0.5, split=true) = begin
+            atmos = _cheap_atmos(); n = length(x); J = zeros(n, n); r = zeros(n)
+            ok = SE._calc_jac_res!(atmos, x, J, r, central, order, fill(true, n), 1, true, false, true,
+                                    true, convect, true, true, true, easy_sf, 5.0, step_ok, code,
+                                    rel, 0.0, false, split)
+            left = (copy(atmos.flux_dif), copy(atmos.tmp), copy(atmos.Kzz))
+            SE._fev!(atmos, x, zeros(n), 1, true, false, true, true, convect, true, true, true,
+                        easy_sf, step_ok, code)
+            same = left == (atmos.flux_dif, atmos.tmp, atmos.Kzz) && left[1] == r
+            atmosphere.deallocate!(atmos)
+            return ok, J, r, same
+        end
+
+        # a profile with a superadiabatic lapse rate at depth, where convection transports heat
+        atmos = _cheap_atmos()
+        x = @. max(atmos.tmp_surf * (atmos.p / atmos.p[end])^0.35, 150.0)
+        atmosphere.deallocate!(atmos)
+
+        ok_ref, J_ref, r_ref, _ = run_jac(x, true, 2, 1e-7; split=false)
+        J_dry = run_jac(x, true, 2, 1e-7; convect=false, split=false)[2]
+        @test ok_ref
+        big = maximum(abs, J_ref)
+        @test maximum(abs, J_ref .- J_dry) > 0.5 * big  # guard: convection dominates the Jacobian
+        for (central, order) in ((true, 2), (true, 4), (false, 2), (false, 4))
+            ok, J, r, same = run_jac(x, central, order, 1e-4)
+            @test ok
+            @test maximum(abs, J .- J_ref) < 1e-2 * big
+            @test r == r_ref
+            @test same      # fluxes, temperatures and mixing in the atmosphere are those at x
+        end
+
+        # no convection, no convective derivative
+        @test run_jac(x, true, 2, 1e-4; convect=false)[2] == run_jac(x, true, 2, 1e-4; convect=false, split=false)[2]
+    end
+
+    # The step of the Newton solver is limited in each cell, but only when this step lowers
+    #    the cost of the linear model by more than the full step on a common scale.
+    @testset "limit_step_never_points_uphill" begin
+        cost(r) = norm(r, 4)
+
+        # uncoupled cells: the thin cell stops at the limit, the dense cell takes its full step
+        J = [-1.0 0.0; 0.0 -1e3]; r = [1000.0, 3000.0]; dx = -(J \ r)
+        dc = SE._limit_step!(dx, J, r, 10.0, cost)
+        @test dx == [10.0, 3.0]
+        @test isapprox(dc, cost(r .+ J * dx) - cost(r); rtol=1e-12)
+        @test dc < -0.01 * cost(r)          # guard: more than the step on a common scale
+
+        # coupled cells: the step limited per cell raises the cost, so the full step is scaled
+        J2 = [-1.0 5.0; 0.1 -5.0]; r2 = [-73.0, -19.0]; dx2 = -(J2 \ r2)
+        @test cost(r2 .+ J2 * clamp.(dx2, -1.0, 1.0)) > cost(r2)    # guard: uphill
+        dx = copy(dx2)
+        dc = SE._limit_step!(dx, J2, r2, 1.0, cost)
+        @test isapprox(dx, dx2 ./ maximum(abs, dx2); rtol=1e-12)
+        @test isapprox(dc, -cost(r2) / maximum(abs, dx2); rtol=1e-12)
+
+        # no limit in reach: the Newton step stays as it is, in every bit
+        dx = copy(dx2)
+        @test SE._limit_step!(dx, J2, r2, 1e6, cost) == -cost(r2)
+        @test dx == dx2
+    end
+
     # solve_energy!() failure/config paths not exercised by the SOCRATES
     # integration test (which always converges via method=1/Newton-Raphson
     # with default ls_method/conv_type). modplot=0 keeps these cheap by
@@ -480,11 +546,14 @@ end
         tmp_eq = copy(atmos.tmp)
 
         # 1000 K at 10 K per step takes 100 steps; the cells below need about 2 steps
-        atmos.tmp[1:3]   .+= 1000.0
-        atmos.tmp[4:end] .*= 1.005
-        @test SE.solve_energy!(atmos; kw..., dx_max=10.0, max_steps=20)
-        @test maximum(abs, atmos.tmp[10:end] .- tmp_eq[10:end]) < 0.5
-        @test atmos.tmp[1] - tmp_eq[1] > 500.0  # guard: the limit still holds for the top
+        for method in (1, 3)    # Newton-Raphson, Levenberg-Marquardt
+            atmos.tmp .= tmp_eq
+            atmos.tmp[1:3]   .+= 1000.0
+            atmos.tmp[4:end] .*= 1.005
+            @test SE.solve_energy!(atmos; kw..., method=method, dx_max=10.0, max_steps=20)
+            @test maximum(abs, atmos.tmp[10:end] .- tmp_eq[10:end]) < 0.5
+            @test atmos.tmp[1] - tmp_eq[1] > 500.0  # guard: the limit still holds for the top
+        end
         atmosphere.deallocate!(atmos)
     end
 
