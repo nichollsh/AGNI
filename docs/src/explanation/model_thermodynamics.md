@@ -32,7 +32,9 @@ Densities of individual gas components are calculated using one of several equat
 
 Below 100 Pa total pressure, AGNI uses the ideal gas law for every gas. At fixed temperature the tables give a constant density below their lower limit of 1 Pa. The hydrogen table also gives unreliable densities near that limit. At 1 Pa and 1000 K it gives 4.1 times the ideal gas density.
 
-The ideal gas law uses the molar mass of the intact molecule, so it omits thermal dissociation. At 100 Pa the calculation returns to the selected equation of state. As pressure rises across this boundary at 2000 K, density drops by 2.7% for hydrogen and 3.6% for water. At 3000 K the drops reach 69.8% and 65.7%, respectively.
+The ideal gas law uses the molar mass of the intact molecule, so it omits thermal dissociation. At 100 Pa the calculation returns to the selected equation of state. As pressure rises across this boundary at 2000 K, density drops by 2.7% for hydrogen and 3.6% for water. At 3000 K the drops reach 69.8% and 65.7%, respectively. The pressure scale height $p/(\rho g)$ rises by the inverse factor.
+
+Dissociation does not account for the whole hydrogen drop at 3000 K. Splitting every H$_2$ molecule into two atoms lowers the density by 50% at most. At 100 Pa the hydrogen table falls below that limit from about 2640 K to 5000 K, so its density is too low there. The water drop stays within its limit of 66.7% for complete dissociation into atoms.
 
 ### Density near saturation
 

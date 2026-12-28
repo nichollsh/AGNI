@@ -89,8 +89,10 @@ module density
     case this function should be evaluated at the total pressure (not partial pressure).
 
     Below 100 Pa all gases follow the ideal gas law. This avoids the flat table edge
-    below 1 Pa and unreliable hydrogen densities near that edge. The function skips
-    `phs_method` in this range. The density can jump at 100 Pa.
+    below 1 Pa and unreliable hydrogen densities near that edge. The function neither uses
+    nor checks `phs_method` in this range. The density can jump at 100 Pa. The hydrogen
+    table is also too low at 100 Pa from about 2640 K to 5000 K, where it falls below the
+    density of fully dissociated hydrogen.
 
     The flag `phs_method` is an integer specifying how to handle EOS evaluations with phase
     boundaries, which is tricky for non-ideal equations of state. A check is made against

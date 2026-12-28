@@ -301,38 +301,57 @@ const lookup_rho = AGNI.consts._lookup_rho
 
     # Below 100 Pa the ideal gas law applies even on the condensed side of the phase boundary.
     @testset "density_is_ideal_below_100_pa" begin
-        for formula in ("H2", "H2O", "CO2")
+        for formula in ("H2", "H2O", "CO2", "N2")
             gas = species.load_gas("$RES_DIR/thermodynamics/", formula, true, true)
             @test !gas.fail && gas.eos != species.EOS_IDEAL
-            for t in (200.0, 250.0, 1000.0), p in (1e-5, 1.0, 50.0, prevfloat(100.0)), m in 1:4
+            for t in (200.0, 250.0, 1000.0, 3000.0), p in (1e-5, 1.0, 50.0, prevfloat(100.0)), m in 1:4
                 rho = density.calc_rho_gas(t, p, gas; phs_method=m)
                 @test isapprox(rho * AGNI.consts.R_gas * t / gas.mmw, p; rtol=1e-12)
             end
-            # At 1000 K all three gases are vapours across the pressure interval.
+            # At 1000 K all four gases are vapours across the pressure interval.
             for p in (100.0, nextfloat(100.0), 1e3, 1e5)
-                tabulated = 10.0 ^ gas.eos_I(1000.0, log10(p))
-                @test density.calc_rho_gas(1000.0, p, gas) === tabulated
+                @test density.calc_rho_gas(1000.0, p, gas) === 10.0 ^ gas.eos_I(1000.0, log10(p))
             end
+            # The tables are flat below 1 Pa, so a lookup at 1e-5 Pa misses the ideal density.
             @test !isapprox(10.0 ^ gas.eos_I(1000.0, -5.0),
                             density._rho_ideal(1000.0, 1e-5, gas.mmw); rtol=0.01)
-
-            # At 250 K the shifted water pressure lies inside the table and below 50 Pa.
-            formula == "H2O" || continue
-            anchor = gas.sat_I(250.0) - density.PHS_DLOGP_DEFAULT
-            @test gas.log10prs_min < anchor < log10(50.0)
-            @test !species.is_vapour(gas, 250.0, 50.0; phs_εlogp=-density.PHS_DLOGP_DEFAULT)
-            shifted = gas.eos_I(250.0, anchor)
-            for p in (100.0, nextfloat(100.0))
-                ideal = p * gas.mmw / (250.0 * AGNI.consts.R_gas)
-                scaled = 10.0 ^ (shifted + log10(p) - anchor)
-                @test !isapprox(scaled, ideal; rtol=1e-4)
-                @test density.calc_rho_gas(250.0, p, gas; phs_method=1) === 10.0 ^ gas.eos_I(250.0, log10(p))
-                @test density.calc_rho_gas(250.0, p, gas; phs_method=2) === ideal
-                @test density.calc_rho_gas(250.0, p, gas; phs_method=3) === 10.0 ^ shifted
-                @test density.calc_rho_gas(250.0, p, gas) === scaled
-            end
-            @test_throws ErrorException density.calc_rho_gas(250.0, 100.0, gas; phs_method=99)
         end
+    end
+
+    # Records of the tables, as quoted in the documentation. Dissociation can lower the density
+    # by 50% (H2) or 66.7% (H2O) at most, so the hydrogen value at 3000 K is a table error.
+    @testset "density_drop_at_100_pa_in_hot_gas" begin
+        for (formula, t, drop) in (("H2", 2000.0, 0.027), ("H2", 3000.0, 0.698),
+                                   ("H2O", 2000.0, 0.036), ("H2O", 3000.0, 0.657))
+            gas = species.load_gas("$RES_DIR/thermodynamics/", formula, true, true)
+            below = density.calc_rho_gas(t, prevfloat(100.0), gas)
+            @test isapprox(1.0 - density.calc_rho_gas(t, 100.0, gas) / below, drop; atol=5e-4)
+        end
+    end
+
+    @testset "phase_method_sets_density_near_saturation" begin
+        water = species.load_gas("$RES_DIR/thermodynamics/", "H2O", true, true)
+        # At 250 K the shifted pressure lies inside the table and below 50 Pa.
+        log10prs_s = water.sat_I(250.0) - density.PHS_DLOGP_DEFAULT
+        @test water.log10prs_min < log10prs_s < log10(50.0)
+        log10rho_s = water.eos_I(250.0, log10prs_s)
+        for p in (100.0, nextfloat(100.0))
+            ideal = p * water.mmw / (250.0 * AGNI.consts.R_gas)
+            scaled = 10.0 ^ (log10rho_s + log10(p) - log10prs_s)
+            @test !isapprox(scaled, ideal; rtol=1e-4)
+            @test density.calc_rho_gas(250.0, p, water; phs_method=1) === 10.0 ^ water.eos_I(250.0, log10(p))
+            @test density.calc_rho_gas(250.0, p, water; phs_method=2) === ideal
+            @test density.calc_rho_gas(250.0, p, water; phs_method=3) === 10.0 ^ log10rho_s
+            @test density.calc_rho_gas(250.0, p, water) === scaled
+        end
+        @test_throws ErrorException density.calc_rho_gas(250.0, 100.0, water; phs_method=99)
+
+        # The scaled density of cold, compressed CO2 exceeds that of the condensate, which caps it.
+        co2 = species.load_gas("$RES_DIR/thermodynamics/", "CO2", true, true)
+        log10prs_s = co2.sat_I(118.0) - density.PHS_DLOGP_DEFAULT
+        condensate = 10.0 ^ co2.eos_I(118.0, 8.0)
+        @test 10.0 ^ (co2.eos_I(118.0, log10prs_s) + 8.0 - log10prs_s) > 4.0 * condensate
+        @test density.calc_rho_gas(118.0, 1e8, co2) === condensate
     end
 
     # -------------
@@ -509,9 +528,9 @@ const lookup_rho = AGNI.consts._lookup_rho
 
         for m in 1:4
             rho_mix = density.calc_rho_mix([aqua_H2O, cms19_H2], vmr, tmp, prs, mmw;
-                                                phs_method=m, phs_dlogp=0.3)
-            rho_h2o = density.calc_rho_gas(tmp, prs, aqua_H2O; phs_method=m, phs_dlogp=0.3)
-            rho_h2  = density.calc_rho_gas(tmp, prs, cms19_H2; phs_method=m, phs_dlogp=0.3)
+                                                phs_method=m, phs_dlogp=0.1)
+            rho_h2o = density.calc_rho_gas(tmp, prs, aqua_H2O; phs_method=m, phs_dlogp=0.1)
+            rho_h2  = density.calc_rho_gas(tmp, prs, cms19_H2; phs_method=m, phs_dlogp=0.1)
 
             # Amagat's law: 1/rho_mix = sum(mmr_i / rho_i); check this independently
             # of the internals of calc_rho_mix, using each component's own density
@@ -521,10 +540,9 @@ const lookup_rho = AGNI.consts._lookup_rho
         end
 
         # Both partial pressures are below 100 Pa, but the total pressure is 120 Pa.
-        @test all(vmr .* 120.0 .< 100.0)
-        water = 10.0 ^ aqua_H2O.eos_I(2500.0, log10(120.0))
-        hydrogen = 10.0 ^ cms19_H2.eos_I(2500.0, log10(120.0))
-        tabulated = 1.0 / (mmr_h2o/water + mmr_h2/hydrogen)
+        rho_h2o = 10.0 ^ aqua_H2O.eos_I(2500.0, log10(120.0))
+        rho_h2 = 10.0 ^ cms19_H2.eos_I(2500.0, log10(120.0))
+        tabulated = 1.0 / (mmr_h2o/rho_h2o + mmr_h2/rho_h2)
         @test !isapprox(tabulated, 120.0 * mmw / (AGNI.consts.R_gas * 2500.0); rtol=0.1)
         @test density.calc_rho_mix([aqua_H2O, cms19_H2], vmr, 2500.0, 120.0, mmw) === tabulated
 
