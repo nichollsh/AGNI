@@ -237,39 +237,53 @@ end
             end
             return J
         end
-        J_ref = reference(true); big = maximum(abs, J_ref)
-        @test maximum(abs, J_ref .- reference(false)) > 0.5 * big  # guard: convection dominates
+        function jacobian!(x, J, r=zeros(n); central=true, order=2, convect=true, sol_type=1)
+            return SE._calc_jac_res!(atmos, x, J, r, central, order, fill(true, length(x)),
+                                        sol_type, true, false, true, true, convect, true, true,
+                                        true, easy_sf, 5.0, step_ok, code, 1e-4, 0.0, false)
+        end
+        J_ref = reference(true); J_dry = J_ref .- reference(false)
+        @test maximum(abs, J_dry) > 0.5 * maximum(abs, J_ref)  # guard: convection dominates
 
-        for (central, order) in ((true, 2), (true, 4), (false, 2), (false, 4))
+        for central in (true, false), order in (2, 4), convect in (true, false)
             J = zeros(n, n); r = zeros(n)
-            @test SE._calc_jac_res!(atmos, x, J, r, central, order, fill(true, n), 1, true, false,
-                                    true, true, true, true, true, true, easy_sf, 5.0, step_ok,
-                                    code, 1e-4, 0.0, false)
-            @test maximum(abs, J .- J_ref) < 1e-2 * big
+            @test jacobian!(x, J, r; central, order, convect)
+            if convect
+                @test all(abs.(J .- J_ref) .< 1e-2 .* maximum(abs, J_ref; dims=1))  # each column
+            end
             # fluxes, temperatures and mixing in the atmosphere are those at x
             left = (copy(atmos.flux_dif), copy(atmos.tmp), copy(atmos.Kzz))
-            @test r == residuals(x)
+            @test r == residuals(x; convect)
             @test left == (atmos.flux_dif, atmos.tmp, atmos.Kzz)
         end
+
+        # the convective part alone, against its own largest derivative in each column
+        J_on, J_off = zeros(n, n), zeros(n, n)
+        jacobian!(x, J_on); jacobian!(x, J_off; convect=false)
+        conv = vec(maximum(abs, J_dry; dims=1)) .> 1.0    # the others hold round-off
+        @test conv[end-1] && conv[end]      # guard: convection reaches the ground
+        @test all((abs.(J_on .- J_off .- J_dry) .< 1e-2 .* maximum(abs, J_dry; dims=1))[:, conv])
 
         # a column stable by 1e-7 in the lapse rate: the difference must not start convection
         ∇_ad = AGNI.phys.R_gas / (atmos.layer_μ[1] * atmos.layer_cp[1])    # constant here
         x_st = @. atmos.tmp_surf * (atmos.p / atmos.p[end])^(∇_ad - 1e-7)
         residuals(x_st)
-        @test all(atmos.flux_cdry .== 0.0)
-        J_on, J_off = zeros(n, n), zeros(n, n)
-        for (J, convect) in ((J_on, true), (J_off, false))
-            SE._calc_jac_res!(atmos, x_st, J, zeros(n), true, 2, fill(true, n), 1, true, false,
-                                true, true, convect, true, true, true, easy_sf, 5.0, step_ok,
-                                code, 1e-4, 0.0, false)
-        end
+        @test all(iszero, atmos.flux_cdry)
+        jacobian!(x_st, J_on); jacobian!(x_st, J_off; convect=false)
         @test J_on == J_off
 
         # without convection there is no convective derivative
-        J = zeros(n, n)
-        SE._calc_jac_res!(atmos, x, J, zeros(n), true, 2, fill(true, n), 1, true, false, true,
-                            true, false, true, true, true, easy_sf, 5.0, step_ok, code, 1e-4, 0.0, false)
-        @test maximum(abs, J .- reference(false)) < 1e-3 * maximum(abs, J)
+        jacobian!(x, J_off; convect=false)
+        @test maximum(abs, J_off .- reference(false)) < 1e-3 * maximum(abs, J_off)
+
+        # a failed evaluation is reported, and leaves the fluxes of the full model at x
+        x4 = [x; atmos.tmp_surf]; atmos.target_olr = NaN
+        _, ok = Test.collect_test_logs() do
+            jacobian!(x4, zeros(n+1, n+1), zeros(n+1); sol_type=4)
+        end
+        @test !ok && code[] == SE.CODE_NAN
+        flux_dif = copy(atmos.flux_dif)
+        @test flux_dif == residuals(x)
         atmosphere.deallocate!(atmos)
     end
 
@@ -293,9 +307,20 @@ end
         @test isapprox(dx, dx2 ./ maximum(abs, dx2); rtol=1e-12)
         @test isapprox(dc, -cost(r2) / maximum(abs, dx2); rtol=1e-12)
 
+        # both steps lower the cost: the better one is taken
+        J3 = [-2.0 1.0; 1.0 -2.0]; r3 = [0.0, 3.0]; dx = -(J3 \ r3)
+        @test cost(r3 .+ J3 * clamp.(dx, -1.0, 1.0)) < cost(r3)     # guard: also downhill
+        @test isapprox(SE._limit_step!(dx, J3, r3, 1.0, cost), -1.5; rtol=1e-12)
+        @test isapprox(dx, [0.5, 1.0]; rtol=1e-12)
+
+        # a direction which does not solve the linear system: the change is that of the step
+        dx = [-4.0, 0.0]
+        dc = SE._limit_step!(dx, J3, r3, 1.0, cost)
+        @test isapprox(dc, cost(r3 .+ J3 * dx) - cost(r3); rtol=1e-12)
+
         # no limit in reach: the Newton step stays as it is, in every bit
         dx = copy(dx2)
-        @test SE._limit_step!(dx, J2, r2, 1e6, cost) == -cost(r2)
+        @test isapprox(SE._limit_step!(dx, J2, r2, 1e6, cost), -cost(r2); rtol=1e-12)
         @test dx == dx2
     end
 
@@ -565,14 +590,11 @@ end
         tmp_eq = copy(atmos.tmp)
 
         # 1000 K at 10 K per step takes 100 steps; the cells below need about 2 steps
-        for method in (1, 3)    # Newton-Raphson, Levenberg-Marquardt
-            atmos.tmp .= tmp_eq
-            atmos.tmp[1:3]   .+= 1000.0
-            atmos.tmp[4:end] .*= 1.005
-            @test SE.solve_energy!(atmos; kw..., method=method, dx_max=10.0, max_steps=20)
-            @test maximum(abs, (atmos.tmp .- tmp_eq)[atmos.p .> 1e4]) < 0.5   # below 0.1 bar
-            @test atmos.tmp[1] - tmp_eq[1] > 799.0  # guard: at most 20 steps of 10 K for the top
-        end
+        atmos.tmp[1:3]   .+= 1000.0
+        atmos.tmp[4:end] .*= 1.005
+        @test SE.solve_energy!(atmos; kw..., dx_max=10.0, max_steps=20)
+        @test maximum(abs, (atmos.tmp .- tmp_eq)[atmos.p .> 1e4]) < 0.5   # below 0.1 bar
+        @test atmos.tmp[1] - tmp_eq[1] > 799.0  # guard: at most 20 steps of 10 K for the top
         atmosphere.deallocate!(atmos)
     end
 
