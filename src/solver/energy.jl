@@ -179,7 +179,7 @@ module solve_energy
 
     Internally allocates its own scratch arrays rather than requiring the caller's
     preallocated buffers. Dry convection has its own central difference, with a width of
-    1e-7 `x`, at a fixed composition.
+    1e-9 `x`, at a fixed composition.
 
     Arguments:
     - `atmos::Atmos_t`                  the atmosphere struct instance to be used/modified.
@@ -307,7 +307,7 @@ module solve_energy
             # In dense gas the convective flux grows from zero over a change of temperature
             #    far smaller than fd_s, so it needs a narrower (central) difference
             if split
-                fd_c = x[i] * 1e-7 + 1e-8
+                fd_c = x[i] * 1e-9
                 fp, fm = map((fd_c, -fd_c)) do dx
                     x_s[i] = x[i] + dx
                     _set_tmps!(atmos, x_s, sol_type)

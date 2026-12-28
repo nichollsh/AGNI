@@ -108,6 +108,8 @@ J_{uv} = \frac{\partial r_u}{\partial x_v}
 ```
 AGNI estimates $\bm{J}$ using a finite-difference scheme, requiring $2(N+1)$ evaluations of $\bm{r}$. Since each evaluation requires a full radiative transfer calculation, constructing the Jacobian dominates the cost of the solver. To reduce the total number of calculations, AGNI retains Jacobian columns between iterations when the local residuals are small - this assumes the second derivative of the residuals is small in converged regions.
 
+Dry convection has its own finite difference. In dense gas an excess of the lapse rate of $10^{-6}$ over the adiabat, or less, can carry the whole heat flux, and the flux grows with this excess to the power 1.5. The temperature change of the main scheme ($10^{-4} T$) is much larger than this excess and gives a wrong derivative. So AGNI leaves the convective flux out of the main scheme and adds its derivative from a central difference with a change of $10^{-9} T$. This needs no radiative transfer calculation.
+
 Alternatively, the Jacobian may be updated between iterations with Broyden's method [broyden_class_1965](@citep) (configuration option `execution.broyden`). After a step $\bm{s} = \bm{x}_{k+1} - \bm{x}_k$ changes the residuals by $\bm{y} = \bm{r}_{k+1} - \bm{r}_k$, the rank-one update
 ```math
 \bm{J}_{k+1} = \bm{J}_k + \frac{(\bm{y} - \bm{J}_k \bm{s})\, \bm{s}^\mathsf{T}}{\bm{s}^\mathsf{T} \bm{s}}
