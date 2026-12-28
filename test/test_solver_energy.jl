@@ -253,12 +253,10 @@ end
             return r
         end
         function reference(convect)
-            J = zeros(n, n)
-            for i in 1:n
+            return stack(1:n) do i
                 dx = zeros(n); dx[i] = 1e-7 * x[i]
-                J[:, i] = (residuals(x .+ dx; convect) .- residuals(x .- dx; convect)) ./ (2 * dx[i])
+                (residuals(x .+ dx; convect) .- residuals(x .- dx; convect)) ./ (2 * dx[i])
             end
-            return J
         end
         function jacobian!(x, J, r=zeros(n); central=true, order=2, convect=true, sol_type=1,
                                 which=fill(true, length(x)), kw...)
@@ -284,9 +282,10 @@ end
         # the convective part alone, against its own largest derivative in each column
         J_on, J_off = zeros(n, n), zeros(n, n)
         jacobian!(x, J_on); jacobian!(x, J_off; convect=false)
-        conv = vec(maximum(abs, J_dry; dims=1)) .> 1.0    # the others hold round-off
+        dry_max = maximum(abs, J_dry; dims=1)
+        conv = vec(dry_max) .> 1.0          # the others hold round-off
         @test conv[end-1] && conv[end]      # guard: convection reaches the ground
-        @test all((abs.(J_on .- J_off .- J_dry) .< 1e-2 .* maximum(abs, J_dry; dims=1))[:, conv])
+        @test all((abs.(J_on .- J_off .- J_dry) .< 1e-2 .* dry_max)[:, conv])
 
         # a Jacobian which Broyden updates will reuse takes convection with the main difference
         for central in (true, false)
