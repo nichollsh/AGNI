@@ -252,6 +252,19 @@ end
             @test left == (atmos.flux_dif, atmos.tmp, atmos.Kzz)
         end
 
+        # a column stable by 1e-7 in the lapse rate: the difference must not start convection
+        ∇_ad = AGNI.phys.R_gas / (atmos.layer_μ[1] * atmos.layer_cp[1])    # constant here
+        x_st = @. atmos.tmp_surf * (atmos.p / atmos.p[end])^(∇_ad - 1e-7)
+        residuals(x_st)
+        @test all(atmos.flux_cdry .== 0.0)
+        J_on, J_off = zeros(n, n), zeros(n, n)
+        for (J, convect) in ((J_on, true), (J_off, false))
+            SE._calc_jac_res!(atmos, x_st, J, zeros(n), true, 2, fill(true, n), 1, true, false,
+                                true, true, convect, true, true, true, easy_sf, 5.0, step_ok,
+                                code, 1e-4, 0.0, false)
+        end
+        @test J_on == J_off
+
         # without convection there is no convective derivative
         J = zeros(n, n)
         SE._calc_jac_res!(atmos, x, J, zeros(n), true, 2, fill(true, n), 1, true, false, true,
