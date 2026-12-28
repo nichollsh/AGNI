@@ -196,6 +196,7 @@ module solve_energy
     - `fd_rel::Float64`                 finite difference: relative width (dx/x) of the difference (rtol)
     - `fd_abs::Float64`                 finite difference: absolute width (dx) of the difference (atol)
     - `compose_jac::Bool`               recalculate composition when evaluating residuals at `x`?
+    - `split::Bool`                     differentiate the dry convective flux on its own, with a width of 1e-7 `x`?
 
     Returns:
     - `Bool`                            false if any underlying `_fev!` call failed, true otherwise
@@ -209,7 +210,8 @@ module solve_energy
                                 latent::Bool, convect::Bool, sens_heat::Bool, conduct::Bool,
                                 deep::Bool, easy_sf::Float64, tmp_pad::Float64,
                                 step_ok::Ref{Bool}, code::Ref{STATUSCODE},
-                                fd_rel::Float64, fd_abs::Float64, compose_jac::Bool)::Bool
+                                fd_rel::Float64, fd_abs::Float64, compose_jac::Bool,
+                                split::Bool=false)::Bool
 
         arr_len::Int64 = length(x)
 
@@ -228,6 +230,10 @@ module solve_energy
         ok = ok && _fev!(atmos, x, resid, sol_type, oceans, chem, rainout,
                             latent, convect, sens_heat, conduct, deep, easy_sf,
                             step_ok, code, compose=compose_jac)
+
+        # Residuals without dry convection, which has its own derivative below
+        r_base = copy(resid)
+        split && (r_base[1:atmos.nlev_c] .-= diff(atmos.flux_cdry))
 
         # For each level...
         for i in 1:arr_len
@@ -253,14 +259,14 @@ module solve_energy
             # Forward part (1 step)
             x_s[i] = x[i] + fd_s
             ok = ok && _fev!(atmos, x_s, rf1, sol_type, oceans, chem, rainout,
-                                latent, convect, sens_heat, conduct, deep, easy_sf,
+                                latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                 step_ok, code)
 
             # Forward part (2 step)
             if order == 4
                 x_s[i] = x[i] + 2.0*fd_s
                 ok = ok && _fev!(atmos, x_s, rf2, sol_type, oceans, chem, rainout,
-                                    latent, convect, sens_heat, conduct, deep, easy_sf,
+                                    latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                     step_ok, code)
             end
 
@@ -269,14 +275,14 @@ module solve_energy
                 # (1 step)
                 x_s[i] = x[i] - fd_s
                 ok = ok && _fev!(atmos, x_s, rb1, sol_type, oceans, chem, rainout,
-                                    latent, convect, sens_heat, conduct, deep, easy_sf,
+                                    latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                     step_ok, code)
 
                 # (2 step)
                 if order == 4
                     x_s[i] = x[i] - 2.0*fd_s
                     ok = ok && _fev!(atmos, x_s, rb2, sol_type, oceans, chem, rainout,
-                                        latent, convect, sens_heat, conduct, deep, easy_sf,
+                                        latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                         step_ok, code)
                 end
             end
@@ -295,12 +301,26 @@ module solve_energy
             else
                 if order == 4
                     # 4th order forward difference
-                    @. jacob[:,i] = (-rf2 + 4.0*rf1 - 3.0*resid)/(2.0*fd_s)
+                    @. jacob[:,i] = (-rf2 + 4.0*rf1 - 3.0*r_base)/(2.0*fd_s)
                 else
                     # 2nd order forward difference
-                    @. jacob[:,i] = (rf1 - resid)/fd_s
+                    @. jacob[:,i] = (rf1 - r_base)/fd_s
                 end
             end # end central/forward
+
+            # In dense gas the convective flux grows from zero over a change of temperature
+            #    far smaller than fd_s, so it needs a narrower (central) difference
+            if split
+                fd_c = x[i] * 1e-7 + 1e-8
+                fp, fm = map((fd_c, -fd_c)) do dx
+                    x_s[i] = x[i] + dx
+                    _set_tmps!(atmos, x_s, sol_type)
+                    atmosphere.calc_layer_props!(atmos)
+                    step_ok[] &= energy.convection!(atmos)
+                    easy_sf .* diff(atmos.flux_cdry)
+                end
+                @. jacob[1:atmos.nlev_c,i] += (fp - fm) / (2.0*fd_c)
+            end
         end # end levels
 
         return ok
@@ -867,7 +887,8 @@ module solve_energy
                                     sol_type, oceans, chem, rainout,
                                     latent, convect, sens_heat, conduct, deep,
                                     easy_sf, tmp_pad, step_ok, code,
-                                    fd_rel, fd_abs, compose_jac)
+                                    fd_rel, fd_abs, compose_jac,
+                                    convect && !broyden)
                     code[] = CODE_OBJ
                     break
                 end
@@ -878,7 +899,8 @@ module solve_energy
                                     sol_type, oceans, chem, rainout,
                                     latent, convect, sens_heat, conduct, deep,
                                     easy_sf, tmp_pad, step_ok, code,
-                                    fd_rel, fd_abs, compose_jac)
+                                    fd_rel, fd_abs, compose_jac,
+                                    convect && !broyden)
                     code[] = CODE_OBJ
                     break
                 end
