@@ -178,7 +178,8 @@ module solve_energy
     **Calculate the Jacobian and residuals at `x` using a finite-difference scheme.**
 
     Internally allocates its own scratch arrays rather than requiring the caller's
-    preallocated buffers.
+    preallocated buffers. Dry convection has its own central difference, with a width of
+    1e-7 `x`, at a fixed composition.
 
     Arguments:
     - `atmos::Atmos_t`                  the atmosphere struct instance to be used/modified.
@@ -196,7 +197,6 @@ module solve_energy
     - `fd_rel::Float64`                 finite difference: relative width (dx/x) of the difference (rtol)
     - `fd_abs::Float64`                 finite difference: absolute width (dx) of the difference (atol)
     - `compose_jac::Bool`               recalculate composition when evaluating residuals at `x`?
-    - `split::Bool`                     differentiate the dry convective flux on its own, with a width of 1e-7 `x`?
 
     Returns:
     - `Bool`                            false if any underlying `_fev!` call failed, true otherwise
@@ -210,8 +210,7 @@ module solve_energy
                                 latent::Bool, convect::Bool, sens_heat::Bool, conduct::Bool,
                                 deep::Bool, easy_sf::Float64, tmp_pad::Float64,
                                 step_ok::Ref{Bool}, code::Ref{STATUSCODE},
-                                fd_rel::Float64, fd_abs::Float64, compose_jac::Bool,
-                                split::Bool=false)::Bool
+                                fd_rel::Float64, fd_abs::Float64, compose_jac::Bool)::Bool
 
         arr_len::Int64 = length(x)
 
@@ -226,14 +225,11 @@ module solve_energy
 
         ok::Bool = true
 
-        # Evalulate residuals at x
+        # Evalulate residuals at x, without dry convection when this has its own derivative
+        split::Bool = convect && (easy_sf > 0.0) && any(which)
         ok = ok && _fev!(atmos, x, resid, sol_type, oceans, chem, rainout,
-                            latent, convect, sens_heat, conduct, deep, easy_sf,
+                            latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                             step_ok, code, compose=compose_jac)
-
-        # Residuals without dry convection, which has its own derivative below
-        r_base = copy(resid)
-        split && (r_base[1:atmos.nlev_c] .-= diff(atmos.flux_cdry))
 
         # For each level...
         for i in 1:arr_len
@@ -301,10 +297,10 @@ module solve_energy
             else
                 if order == 4
                     # 4th order forward difference
-                    @. jacob[:,i] = (-rf2 + 4.0*rf1 - 3.0*r_base)/(2.0*fd_s)
+                    @. jacob[:,i] = (-rf2 + 4.0*rf1 - 3.0*resid)/(2.0*fd_s)
                 else
                     # 2nd order forward difference
-                    @. jacob[:,i] = (rf1 - r_base)/fd_s
+                    @. jacob[:,i] = (rf1 - resid)/fd_s
                 end
             end # end central/forward
 
@@ -323,8 +319,49 @@ module solve_energy
             end
         end # end levels
 
+        # Residuals of the full model, which leaves `atmos` in its state at x
+        if split
+            ok = ok && _fev!(atmos, x, resid, sol_type, oceans, chem, rainout,
+                                latent, convect, sens_heat, conduct, deep, easy_sf,
+                                step_ok, code)
+        end
+
         return ok
     end # end _calc_jac_res!
+
+    """
+    **Limit the step of the solver to `dx_max`, in-place.**
+
+    Each cell is limited on its own, so that thin cells which need a large change do not
+    hold back the dense cells. Where the cells are strongly coupled this can raise the cost.
+    So the step is scaled by a common factor instead, if the linear model predicts a lower
+    cost for that. By convexity of the norm, the predicted change of the cost is an upper
+    bound to its derivative along the step.
+
+    Arguments:
+    - `dx::Array{Float64,1}`        step for all levels, limited in-place [K]
+    - `jac::Array{Float64,2}`       Jacobian matrix
+    - `resid::Array{Float64,1}`     residuals at the start of the step
+    - `dx_max::Float64`             largest change of temperature in each cell [K]
+    - `cost::Function`              cost of a residual array (a norm)
+
+    Returns:
+    - `Float64`                     change of the cost predicted by the linear model (negative)
+    """
+    function _limit_step!(dx::Array{Float64,1}, jac::Array{Float64,2},
+                            resid::Array{Float64,1}, dx_max::Float64, cost::Function)::Float64
+        c0::Float64 = cost(resid)
+        s::Float64  = min(1.0, dx_max / maximum(abs, dx))
+        dx_cell = clamp.(dx, -dx_max, dx_max)
+        dc_cell::Float64 = cost(resid .+ jac * dx_cell) - c0
+
+        if dc_cell < -s * c0
+            dx .= dx_cell
+            return dc_cell
+        end
+        dx .*= s
+        return -s * c0
+    end
 
     """
     **Check whether a Jacobian matrix is singular.**
@@ -610,7 +647,6 @@ module solve_energy
         #    other solver variables
         perturb::Array{Bool,1}   = falses(arr_len)      # Mask for levels which should be perturbed
         lml::Float64             = 1.0e-3               # Levenberg-Marquardt lambda parameter
-        s_clip::Float64          = 1.0                  # Smallest fraction of the step left by dx_max
         c_hist::Array{Float64,1} = Float64[]            # Cost history, for non-monotone linesearch
         force_full::Bool         = false                # Broyden: finite-difference the Jacobian at next step?
         jac_age::Int64           = 0                    # Broyden: steps since last finite-difference Jacobian
@@ -887,8 +923,7 @@ module solve_energy
                                     sol_type, oceans, chem, rainout,
                                     latent, convect, sens_heat, conduct, deep,
                                     easy_sf, tmp_pad, step_ok, code,
-                                    fd_rel, fd_abs, compose_jac,
-                                    convect && !broyden)
+                                    fd_rel, fd_abs, compose_jac)
                     code[] = CODE_OBJ
                     break
                 end
@@ -899,8 +934,7 @@ module solve_energy
                                     sol_type, oceans, chem, rainout,
                                     latent, convect, sens_heat, conduct, deep,
                                     easy_sf, tmp_pad, step_ok, code,
-                                    fd_rel, fd_abs, compose_jac,
-                                    convect && !broyden)
+                                    fd_rel, fd_abs, compose_jac)
                     code[] = CODE_OBJ
                     break
                 end
@@ -958,7 +992,7 @@ module solve_energy
                 lm_r2 = sum(abs2, r_cur)
                 for _ in 1:ls_max_steps
                     _lm_step!(x_dif, btb, btr, lml, lm_d, b_fac)
-                    x_dif *= min(1.0, dx_max / maximum(abs, x_dif))
+                    clamp!(x_dif, -dx_max, dx_max)
 
                     #    actual and predicted reductions in the squared residual norm
                     @. x_cur = x_old + x_dif
@@ -984,11 +1018,8 @@ module solve_energy
 
             end
 
-            # Max step size
-            #    limited in each cell on its own, so that thin cells which need a large
-            #    change do not shorten the step of the dense cells
-            s_clip = min(1.0, dx_max / maximum(abs, x_dif))
-            clamp!(x_dif, -dx_max, dx_max)
+            # Max step size, limited by user requirement
+            dc_lin = _limit_step!(x_dif, b, r_cur, dx_max, _cost)
 
             # Extrapolate step if on plateau.
             #    This acts to give the solver a 'nudge' in (hopefully) the right direction.
@@ -1094,11 +1125,11 @@ module solve_energy
                     return _cost(r_tst)
                 end
 
-                # Cost at x_old, and its directional derivative along x_dif. For a Newton
-                #    step this is the negative of the cost, scaled by s_clip (the most limited cell).
+                # Cost at x_old, and an upper bound to its derivative along x_dif. For a full
+                #    Newton step this is the negative of the cost, for any p-norm.
                 ls_c0 = _cost(r_base)
                 push!(c_hist, ls_c0)
-                ls_alpha, ls_cost, _, ls_ok = armijo(_ls_merit, ls_c0, -s_clip * ls_c0;
+                ls_alpha, ls_cost, _, ls_ok = armijo(_ls_merit, ls_c0, dc_lin;
                                                 φ_ref=nonmonotone_ref(c_hist, ls_memory),
                                                 α_min=ls_min_scale, max_iter=ls_max_steps)
 

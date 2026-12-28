@@ -214,44 +214,50 @@ end
         end
     end
 
-    # _calc_jac_res! with split=true: dry convection has its own narrow difference. The
-    #    Jacobian must agree with a narrow difference of the full residuals, and the residuals
-    #    and the atmosphere must be those of the full model at x.
+    # Dry convection has its own narrow difference in _calc_jac_res!. The Jacobian must agree
+    #    with a narrow difference of the full residuals, and the residuals and the atmosphere
+    #    must be those of the full model at x.
     @testset "calc_jac_res_separate_derivative_of_dry_convection" begin
-        step_ok = Ref(true); code = Ref(SE.CODE_99)
-        run_jac(x, central, order, rel; convect=true, easy_sf=0.5, split=true) = begin
-            atmos = _cheap_atmos(); n = length(x); J = zeros(n, n); r = zeros(n)
-            ok = SE._calc_jac_res!(atmos, x, J, r, central, order, fill(true, n), 1, true, false, true,
-                                    true, convect, true, true, true, easy_sf, 5.0, step_ok, code,
-                                    rel, 0.0, false, split)
-            left = (copy(atmos.flux_dif), copy(atmos.tmp), copy(atmos.Kzz))
-            SE._fev!(atmos, x, zeros(n), 1, true, false, true, true, convect, true, true, true,
-                        easy_sf, step_ok, code)
-            same = left == (atmos.flux_dif, atmos.tmp, atmos.Kzz) && left[1] == r
-            atmosphere.deallocate!(atmos)
-            return ok, J, r, same
-        end
-
-        # a profile with a superadiabatic lapse rate at depth, where convection transports heat
+        step_ok = Ref(true); code = Ref(SE.CODE_99); easy_sf = 0.5
         atmos = _cheap_atmos()
+        # a superadiabatic lapse rate at depth, where convection transports heat
         x = @. max(atmos.tmp_surf * (atmos.p / atmos.p[end])^0.35, 150.0)
-        atmosphere.deallocate!(atmos)
+        n = length(x)
+        function residuals(x; convect=true)
+            r = zeros(n)
+            SE._fev!(atmos, x, r, 1, true, false, true, true, convect, true, true, true,
+                        easy_sf, step_ok, code)
+            return r
+        end
+        function reference(convect)
+            J = zeros(n, n)
+            for i in 1:n
+                dx = zeros(n); dx[i] = 1e-7 * x[i]
+                J[:, i] = (residuals(x .+ dx; convect) .- residuals(x .- dx; convect)) ./ (2 * dx[i])
+            end
+            return J
+        end
+        J_ref = reference(true); big = maximum(abs, J_ref)
+        @test maximum(abs, J_ref .- reference(false)) > 0.5 * big  # guard: convection dominates
 
-        ok_ref, J_ref, r_ref, _ = run_jac(x, true, 2, 1e-7; split=false)
-        J_dry = run_jac(x, true, 2, 1e-7; convect=false, split=false)[2]
-        @test ok_ref
-        big = maximum(abs, J_ref)
-        @test maximum(abs, J_ref .- J_dry) > 0.5 * big  # guard: convection dominates the Jacobian
         for (central, order) in ((true, 2), (true, 4), (false, 2), (false, 4))
-            ok, J, r, same = run_jac(x, central, order, 1e-4)
-            @test ok
+            J = zeros(n, n); r = zeros(n)
+            @test SE._calc_jac_res!(atmos, x, J, r, central, order, fill(true, n), 1, true, false,
+                                    true, true, true, true, true, true, easy_sf, 5.0, step_ok,
+                                    code, 1e-4, 0.0, false)
             @test maximum(abs, J .- J_ref) < 1e-2 * big
-            @test r == r_ref
-            @test same      # fluxes, temperatures and mixing in the atmosphere are those at x
+            # fluxes, temperatures and mixing in the atmosphere are those at x
+            left = (copy(atmos.flux_dif), copy(atmos.tmp), copy(atmos.Kzz))
+            @test r == residuals(x)
+            @test left == (atmos.flux_dif, atmos.tmp, atmos.Kzz)
         end
 
-        # no convection, no convective derivative
-        @test run_jac(x, true, 2, 1e-4; convect=false)[2] == run_jac(x, true, 2, 1e-4; convect=false, split=false)[2]
+        # without convection there is no convective derivative
+        J = zeros(n, n)
+        SE._calc_jac_res!(atmos, x, J, zeros(n), true, 2, fill(true, n), 1, true, false, true,
+                            true, false, true, true, true, easy_sf, 5.0, step_ok, code, 1e-4, 0.0, false)
+        @test maximum(abs, J .- reference(false)) < 1e-3 * maximum(abs, J)
+        atmosphere.deallocate!(atmos)
     end
 
     # The step of the Newton solver is limited in each cell, but only when this step lowers
@@ -551,8 +557,8 @@ end
             atmos.tmp[1:3]   .+= 1000.0
             atmos.tmp[4:end] .*= 1.005
             @test SE.solve_energy!(atmos; kw..., method=method, dx_max=10.0, max_steps=20)
-            @test maximum(abs, atmos.tmp[10:end] .- tmp_eq[10:end]) < 0.5
-            @test atmos.tmp[1] - tmp_eq[1] > 500.0  # guard: the limit still holds for the top
+            @test maximum(abs, (atmos.tmp .- tmp_eq)[atmos.p .> 1e4]) < 0.5   # below 0.1 bar
+            @test atmos.tmp[1] - tmp_eq[1] > 799.0  # guard: at most 20 steps of 10 K for the top
         end
         atmosphere.deallocate!(atmos)
     end
@@ -573,7 +579,7 @@ end
         setpt.dry_adiabat!(atmos)
         setpt.stratosphere!(atmos, 200.0)
 
-        logs, ok = Test.collect_test_logs() do
+        _, ok = Test.collect_test_logs() do
             SE.solve_energy!(atmos; sol_type=1, solve_kw..., dx_max=30.0, ls_method=1,
                                 ls_increase=1.1, perturb_all=true, broyden=false, latent=false)
         end

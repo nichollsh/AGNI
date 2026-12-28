@@ -122,12 +122,12 @@ Gauss-Newton and Levenberg–Marquardt [marquardt_algorithm_1963](@citep) method
 
 Three stabilisation strategies are applied to $\bm{d}$:
 1. **Nudging**: when the model is stuck at a local minimum ($|\bm{d}|$ is on a plateau), $\bm{d}$ is scaled up.
-2. **Clipping**: each element of $\bm{d}$ is limited to the range $\pm d_\text{max}$ to prevent instabilities from the non-convex solution space. The limit applies to each cell on its own, so that thin cells at the top of the atmosphere which need a large change do not shorten the step of the dense cells below. The factor $s = \min(1,\, d_\text{max} / \max_l |d_l|)$ is the fraction of the step left in the most limited cell.
+2. **Clipping**: each element of $\bm{d}$ is limited to the range $\pm d_\text{max}$ to prevent instabilities from the non-convex solution space. The limit applies to each cell on its own, so that thin cells at the top of the atmosphere which need a large change do not hold back the dense cells below. When the linear model $\bm{r} + \bm{J}\bm{d}$ predicts a lower cost for it, the full step is scaled by the common factor $s = \min(1,\, d_\text{max} / \max_l |d_l|)$ instead.
 3. **Line search**: $\bm{d}$ is scaled by a factor $\alpha$, chosen to reduce the cost. AGNI provides golden-section and backtracking searches, which are applied when the full step would not reduce the cost by enough. It also provides a non-monotone Armijo search [grippo_nonmonotone_1986](@citep), which tries the full step first and then backtracks, accepting the first $\alpha$ which satisfies
 ```math
-\mathcal{C}(\bm{x}_k + \alpha \bm{d}) \le \max_{0 \le j < M} \mathcal{C}(\bm{x}_{k-j}) - c_1\, \alpha\, s\, \mathcal{C}(\bm{x}_k)
+\mathcal{C}(\bm{x}_k + \alpha \bm{d}) \le \max_{0 \le j < M} \mathcal{C}(\bm{x}_{k-j}) - c_1\, \alpha\, \left[ \mathcal{C}(\bm{x}_k) - \lVert \bm{r} + \bm{J}\bm{d} \rVert_p \right]
 ```
-with $c_1 = 10^{-4}$ and memory $M = 5$ (parameter `ls_memory`). Because the Newton step reduces the residuals linearly along $\bm{d}$, the final term is the decrease in cost predicted by the linear model. Comparing against the largest of the last $M$ costs, rather than the current cost, allows temporary increases in the cost, which may help the solver to move through regions where the cost changes abruptly. Unlike the backtracking search, this condition remains satisfiable when the step has been clipped, so it does not stall when $d_\text{max}$ limits the step size.
+with $c_1 = 10^{-4}$ and memory $M = 5$ (parameter `ls_memory`). The final term is the decrease in cost predicted by the linear model for the clipped step, which is never negative. Comparing against the largest of the last $M$ costs, rather than the current cost, allows temporary increases in the cost, which may help the solver to move through regions where the cost changes abruptly. Unlike the backtracking search, this condition remains satisfiable when the step has been clipped, so it does not stall when $d_\text{max}$ limits the step size.
 
 ## Other features
 
