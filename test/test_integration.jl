@@ -248,6 +248,7 @@ CONFIG_PATH     = joinpath(TEST_DIR,"test.toml")
         even, fpath = _solve_column(50,  1.0, ["iso", "2400"])
         dense, _    = _solve_column(72,  5.5, ["ncdf", fpath])
         fine, _     = _solve_column(120, 5.5, ["ncdf", fpath])
+        @test all(isfinite, (even, dense, fine))
         @test fine > 0
         @test isapprox(dense, fine; rtol=0.15)
         @test !isapprox(even, fine; rtol=0.5)

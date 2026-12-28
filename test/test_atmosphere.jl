@@ -609,7 +609,7 @@ end
         @test isapprox((dense[2]-dense[1]) / layer(-1.8), 1 + 4.5*2/9; rtol=1e-2)
         @test isapprox((dense[2]-dense[1]) / (dense[end-3]-dense[end-4]), 5.5; rtol=2e-2)
 
-        # The density is halfway up a step at 0.6 dex, and S(-0.5) = 0.27 of the way 0.1 dex above
+        # The density is halfway up a step at 0.6 dex, and S(-0.1) = 0.27 of it 0.1 dex higher up
         S(y) = (1 + tanh(y/0.2)) / 2
         for x in (-0.6, -0.7, -0.5)
             i = searchsortedlast(dense, 6.0-1e-4*6.0+x)
@@ -618,9 +618,11 @@ end
             @test isapprox((dense[2]-dense[1]) / (dense[i+1]-dense[i]), n; rtol=1e-2)
         end
 
-        # A column of 0.6 dex ends halfway up the last step, so S goes from 0.5 to 1
-        short = diff(log10.(_pgrid(1e6, 200, 5.5; p_toa=10.0^5.4).pl))
-        @test isapprox(short[1] / short[end-3], 5.5 / (1 + 4.5*(2/9 + 7/9*0.5)); rtol=2e-2)
+        # Shorter columns: one of 0.6 dex starts halfway up the last step, one of 0.3 dex near its end
+        for span in (0.6, 0.3)
+            short = diff(log10.(_pgrid(1e6, 200, 5.5; p_toa=10.0^(6.0-span)).pl))
+            @test isapprox(short[1] / short[end-3], 5.5 / (1 + 4.5*(2/9 + 7/9*S(0.6-span))); rtol=1e-2)
+        end
 
         # A surface pressure 100 times lower moves the dense layers with it
         lower = log10.(_pgrid(1e4, 200, 5.5).pl)
@@ -652,8 +654,9 @@ end
                                     surf_level_density=density)
             end
             @test ok == false
-            @test any(occursin("Surface level density", l.message) for l in logs
-                                                        if l.level == Logging.Error)
+            errs = [l.message for l in logs if l.level == Logging.Error]
+            @test any(occursin("Surface level density", m) for m in errs)
+            @test any(occursin(string(density), m) for m in errs)
         end
     end
 
