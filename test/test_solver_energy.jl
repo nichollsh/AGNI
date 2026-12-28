@@ -312,13 +312,27 @@ end
         gain = vec(sum(J_on .- J_off; dims=1))
         @test maximum(abs, gain) < 1e-12 * maximum(abs, J_on)
 
-        # a column stable by 1e-7 in the lapse rate: the difference must not start convection
+        # a column stable by 5e-9 in the lapse rate: the difference must not start convection
         ∇_ad = AGNI.phys.R_gas / (atmos.layer_μ[1] * atmos.layer_cp[1])    # constant here
-        x_st = @. atmos.tmp_surf * (atmos.p / atmos.p[end])^(∇_ad - 1e-7)
+        x_st = @. atmos.tmp_surf * (atmos.p / atmos.p[end])^(∇_ad - 5e-9)
         residuals(x_st)
         @test all(iszero, atmos.flux_cdry)
         jacobian!(x_st, J_on); jacobian!(x_st, J_off; convect=false)
         @test J_on == J_off
+
+        # a column stable by less than the narrow difference, which alone starts convection: a
+        #    failure of convection there is a failure of the Jacobian
+        x_nr = @. atmos.tmp_surf * (atmos.p / atmos.p[end])^(∇_ad - 1e-10)
+        residuals(x_nr); Kzz_type = atmos.Kzz_type; which = fill(false, n); which[n] = true
+        @test all(iszero, atmos.flux_cdry)
+        @test jacobian!(x_nr, J_on; which)
+        atmos.Kzz_type = 99
+        @test all(isfinite, residuals(x_nr)) && step_ok[]       # guard: no failure at x
+        _, ok = Test.collect_test_logs() do
+            jacobian!(x_nr, J_on; which, central=false)
+        end
+        @test !ok
+        atmos.Kzz_type = Kzz_type; step_ok[] = true
 
         # without convection there is no convective derivative
         jacobian!(x, J_off; convect=false)
@@ -334,6 +348,7 @@ end
         @test !ok
 
         # a failure at x is reported, and leaves the fluxes of the full model at x
+        residuals(x_st); step_ok[] = true; code[] = SE.CODE_99
         x4 = [x; atmos.tmp_surf]; atmos.target_olr = NaN
         _, ok = Test.collect_test_logs() do
             jacobian!(x4, zeros(n+1, n+1), zeros(n+1); sol_type=4)
@@ -651,6 +666,16 @@ end
         @test all(contains("C2"), f[4:end])
         @test !any(contains(r"(^|-)P(-|$)"), f)
         @test isapprox(tmp, _solve(sol_type=3, ls_method=3)[2]; atol=0.1)
+
+        # the step on the plateau has a new matrix in all columns and may search along the
+        #    step, whatever the settings before it
+        few = (plateau_n=1, max_steps=4, convect=false, perturb_crit=1e30, perturb_trig=1e30)
+        full = _solve(; plateau..., few..., perturb_all=true)
+        part = _solve(; plateau..., few..., perturb_all=false)
+        @test contains(_flags(part[4])[4], "Bx") && part[2:3] == full[2:3]
+        _, _, _, logs = _solve(; plateau..., plateau_n=1, ls_method=0, ls_increase=0.0)
+        f = _flags(logs)
+        @test any(contains("Ls"), f[findfirst(contains("Bx"), f):end])
 
         # guard: with finite differences at each step a plateau still lengthens the step
         _, _, _, logs = _solve(; plateau..., plateau_n=1, broyden=false, max_steps=10)
