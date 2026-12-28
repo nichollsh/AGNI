@@ -19,7 +19,9 @@ Densities of individual gas components are calculated using one of several equat
 * The [chabrier_eos_2019](@citet) EOS is used for hydrogen.
 * For any gas not covered by the above, AGNI falls back to the ideal gas EOS: $\rho = p \mu / (R T)$.
 
-The ideal gas approximation is accurate at low pressures and high temperatures; deviations become important at conditions found deep in the atmospheres of sub-Neptune exoplanets or near phase boundaries.
+Below a total pressure of 100 Pa, AGNI uses the ideal gas law for every component, regardless of `phs_method`. This prevents density from staying constant below the lowest tabulated pressure. The ideal gas law uses each molecule’s molar mass and does not account for thermal dissociation.
+
+At 100 Pa and above, AGNI uses the selected equation of state and phase treatment. The density can jump at this boundary. For example, at 2000 K the density drops by about 2.7% for hydrogen and 3.6% for water as pressure rises across 100 Pa. At higher temperatures the hydrogen table can still give very low densities at 100 Pa.
 
 Real-gas equations of state are tabulated in $(T, \log_{10}p)$ space and interpolated at runtime. Evaluating a tabulated EOS exactly at a phase boundary is numerically discontinuous, since the table will transition abruptly from vapour- and condensate-values for density. AGNI handles this with a configurable scheme (`phs_method`) that either evaluates the table directly, falls back to the ideal-gas law on the condensed side, or uses a 'metastable EOS' approach which evaluates the EOS at a small distance (in $\log_{10}p$ space) from the saturation curve and extrapolates smoothly into the vapour region, so that the resulting density remains numerically well-behaved and differentiable.
 

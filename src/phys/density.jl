@@ -88,8 +88,8 @@ module density
     The density of mixtures is calculated in `calc_rho_mix` using Amagat's law, in which
     case this function should be evaluated at the total pressure (not partial pressure).
 
-    Below 100 Pa all gases follow the ideal gas law. This avoids the flat extrapolation
-    of density below the tables and the low-pressure edge of the hydrogen table.
+    Below 100 Pa all gases follow the ideal gas law irrespective of `phs_method`.
+    The density can jump at 100 Pa, particularly for hot hydrogen and water.
 
     The flag `phs_method` is an integer specifying how to handle EOS evaluations with phase
     boundaries, which is tricky for non-ideal equations of state. A check is made against
@@ -104,7 +104,7 @@ module density
     the EOS table is a property of the point the table is queried at, which is the total
     pressure for each component.
 
-    Options for `phs_method` flag:
+    Options for `phs_method` at total pressures of 100 Pa and above:
     - `1`, naively evaluate the density at the requested T-P.
     - `2`, switch to ideal gas when `is_vapour() == false`.
     - `3`, evaluate real gas EOS with clamp applied to log10 pressure in the form

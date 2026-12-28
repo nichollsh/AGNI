@@ -299,7 +299,6 @@ const lookup_rho = AGNI.consts._lookup_rho
         @test test_pass
     end
 
-    # Dilute gas follows the ideal gas law up to the first tabulated pressure in use.
     @testset "density_is_ideal_below_100_pa" begin
         for formula in ("H2", "H2O", "CO2")
             gas = species.load_gas("$RES_DIR/thermodynamics/", formula, true, true)
@@ -313,8 +312,21 @@ const lookup_rho = AGNI.consts._lookup_rho
                 tabulated = 10.0 ^ gas.eos_I(1000.0, log10(p))
                 @test density.calc_rho_gas(1000.0, p, gas) === tabulated
             end
+            # A flat continuation below the table gives a different density.
             @test !isapprox(10.0 ^ gas.eos_I(1000.0, -5.0),
                             density._rho_ideal(1000.0, 1e-5, gas.mmw); rtol=0.01)
+        end
+    end
+
+    @testset "ideal_density_precedes_phase_selection" begin
+        water = species.load_gas("$RES_DIR/thermodynamics/", "H2O", true, true)
+        @test !water.fail && water.eos != species.EOS_IDEAL
+        for p in (1.0, 50.0, prevfloat(100.0))
+            @test !species.is_vapour(water, 200.0, p; phs_εlogp=-density.PHS_DLOGP_DEFAULT)
+            ideal = p * water.mmw / (200.0 * AGNI.consts.R_gas)
+            for method in 1:4
+                @test density.calc_rho_gas(200.0, p, water; phs_method=method) === ideal
+            end
         end
     end
 
@@ -325,8 +337,8 @@ const lookup_rho = AGNI.consts._lookup_rho
     @testset "AQUA_EOS_PHSMETHOD2" begin
         aqua_H2O::species.Gas_t = species.load_gas("$RES_DIR/thermodynamics/", "H2O", true, true)
         t_test = [100.0,  200.0, 500.0,   1273.0,  4000.0] # Tested values of temperature [K]
-        p_test = [1e1,    1e3,   1e5,     1e7,     1e8]    # Tested values of pressure [Pa]
-        v_expt = [0.00021667064761346432, 0.010833532380673217, 0.43521435354778626, 17.02216182825162, 51.22864662875654]
+        p_test = [1e2,    1e3,   1e5,     1e7,     1e8]    # Tested values of pressure [Pa]
+        v_expt = [0.0021667064761346432, 0.010833532380673217, 0.43521435354778626, 17.02216182825162, 51.22864662875654]
         v_obs  = zero(p_test)
         test_pass = true
         for i in 1:5
@@ -505,9 +517,7 @@ const lookup_rho = AGNI.consts._lookup_rho
             @test isapprox(rho_mix, rho_amagat; rtol=1e-9)
         end
 
-        # end member case at 1 Pa, where both components are far below their saturation
-        # pressures at 270 K. All phs_method agree and the result must be close to the
-        # ideal-gas mixture in this regime.
+        # At 1 Pa the ideal gas law applies to both components for every phase method.
         prs_lo::Float64 = 1.0
         rho_mix_lo = [density.calc_rho_mix([aqua_H2O, cms19_H2], vmr, tmp, prs_lo, mmw;
                                                 phs_method=m, phs_dlogp=0.3) for m in 1:4]
@@ -517,7 +527,7 @@ const lookup_rho = AGNI.consts._lookup_rho
         rho_ideal_h2o = density._rho_ideal(tmp, prs_lo, aqua_H2O.mmw)
         rho_ideal_h2  = density._rho_ideal(tmp, prs_lo, cms19_H2.mmw)
         rho_ideal_mix = 1.0 / (mmr_h2o/rho_ideal_h2o + mmr_h2/rho_ideal_h2)
-        @test isapprox(rho_mix_lo[1], rho_ideal_mix; rtol=0.02)
+        @test isapprox(rho_mix_lo[1], rho_ideal_mix; rtol=1e-12)
     end
 
 
