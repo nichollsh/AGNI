@@ -534,7 +534,7 @@ end
     end
 
     # -----------------------------------------------------------------
-    # generate_pgrid!: only needs p_boa/p_toa/nlev_c/nlev_l/surf_level_density set, so
+    # generate_pgrid! needs only the pressures, level counts and surf_level_density, so
     # this is tested without calling setup!() or allocate!() at all.
     # -----------------------------------------------------------------
     @testset "generate_pgrid_low_pressure_ratio" begin

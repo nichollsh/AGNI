@@ -219,10 +219,8 @@ CONFIG_PATH     = joinpath(TEST_DIR,"test.toml")
         @test test_check
     end
 
-    # -------------
     # Thin and hot column of 73 bar, with nearly as much starlight as it radiates. The gas cools
     # just above the surface, so the net flux needs levels there. The reference is a finer grid.
-    # -------------
     @testset "concentrated_levels" begin
 
         # Net flux [W m-2] at the top of the column, and its output file
