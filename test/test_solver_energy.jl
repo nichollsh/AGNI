@@ -34,6 +34,29 @@ function _cheap_atmos(; nlev_centre::Int=16,
     return atmos
 end
 
+# Convecting greygas column of 3e5 bar with an optical depth of 1, so that a tiny
+#    superadiabatic excess carries heat at depth
+function _dense_atmos()
+    atmos = atmosphere.Atmos_t()
+    atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, "greygas",
+                        10.0, 1.0, 0.0, 60.0, 800.0, 10.0, 6.37e6,
+                        40, 3e5, 1e-5, Dict("H2O" => 1.0), "";
+                        real_gas=false, thermo_functions=false,
+                        flag_rayleigh=false, flag_cloud=false,
+                        κ_grey_lw=10.0/3e10, κ_grey_sw=0.1/3e10) ||
+        error("Failed to setup test atmosphere")
+    atmosphere.allocate!(atmos, ""; check_safe_gas=false) ||
+        error("Failed to allocate test atmosphere")
+    return atmos
+end
+
+function _dense_profile!(atmos::atmosphere.Atmos_t)
+    setpt.isothermal!(atmos, 800.0)
+    setpt.dry_adiabat!(atmos)
+    setpt.stratosphere!(atmos, 200.0)
+    return copy(atmos.tmp)
+end
+
 # Solution-array guess built from the atmosphere's current temperatures,
 # sized correctly for the given sol_type (cell-centres only for sol_type=1,
 # plus a trailing surface/skin temperature for sol_type in [2,3,4]).
@@ -665,22 +688,12 @@ end
     # In dense gas a tiny superadiabatic excess carries the whole convective flux. A finite
     #    difference wider than this excess gives a wrong derivative, and the solver stalls.
     @testset "dense_convective_column_converges" begin
-        atmos = atmosphere.Atmos_t()
-        # 3e5 bar with an optical depth of 1, so that convection carries heat at depth
-        @test atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, "greygas",
-                                10.0, 1.0, 0.0, 60.0, 800.0, 10.0, 6.37e6,
-                                40, 3e5, 1e-5, Dict("H2O" => 1.0), "";
-                                real_gas=false, thermo_functions=false,
-                                flag_rayleigh=false, flag_cloud=false,
-                                κ_grey_lw=10.0/3e10, κ_grey_sw=0.1/3e10)
-        @test atmosphere.allocate!(atmos, ""; check_safe_gas=false)
+        atmos = _dense_atmos()
         finite = (ls_method=1, ls_increase=1.1, dx_max=30.0, broyden=false)
         # central and forward differences at each step, then a start with Broyden updates
         for kw in ((; finite..., fdc=true), (; finite..., fdc=false),
                     (ls_method=3, ls_increase=0.7, dx_max=15.0, broyden=true))
-            setpt.isothermal!(atmos, 800.0)
-            setpt.dry_adiabat!(atmos)
-            setpt.stratosphere!(atmos, 200.0)
+            _dense_profile!(atmos)
             logs, ok = Test.collect_test_logs(; min_level=Logging.Info) do
                 SE.solve_energy!(atmos; sol_type=1, solve_kw..., kw..., perturb_all=true, latent=false)
             end
@@ -705,6 +718,38 @@ end
         conv = findall(>(0.0), exc)
         @test !isempty(conv)
         @test maximum(1e-4 ./ (dlnp[conv] .* exc[conv])) > 10.0
+        atmosphere.deallocate!(atmos)
+    end
+
+    # Broyden updates reuse a matrix over several steps, so dry convection keeps the wide
+    #    difference while they run. Without them it has the narrow difference at each step.
+    @testset "broyden_updates_use_the_wide_difference_of_convection" begin
+        atmos = _dense_atmos()
+        n = atmos.nlev_c
+        function newton(fdc, split_convect)     # 2 plain Newton steps
+            x = _dense_profile!(atmos)
+            for step in 1:2
+                J = zeros(n, n); r = zeros(n)
+                SE._calc_jac_res!(atmos, x, J, r, fdc || (step == 1), 2, fill(true, n),
+                                    1, true, false, true, false, true, true, true, true,
+                                    1.0, 5.0, Ref(true), Ref(SE.CODE_99), 1e-4, 1e-5, false;
+                                    split_convect)
+                x .-= J \ r
+            end
+            return x
+        end
+        for fdc in (true, false)
+            wide, narrow = newton(fdc, false), newton(fdc, true)
+            @test maximum(abs, wide .- narrow) > 0.1        # guard: the width matters here
+            for (broyden, x) in ((true, wide), (false, narrow))
+                _dense_profile!(atmos)
+                Test.collect_test_logs() do
+                    SE.solve_energy!(atmos; sol_type=1, solve_kw..., max_steps=2, fdc, broyden,
+                                        broyden_refresh=0, ls_method=0, dx_max=1e6, latent=false)
+                end
+                @test isapprox(atmos.tmp, x; atol=1e-3)
+            end
+        end
         atmosphere.deallocate!(atmos)
     end
 
