@@ -237,8 +237,9 @@ end
             end
             return J
         end
-        function jacobian!(x, J, r=zeros(n); central=true, order=2, convect=true, sol_type=1)
-            return SE._calc_jac_res!(atmos, x, J, r, central, order, fill(true, length(x)),
+        function jacobian!(x, J, r=zeros(n); central=true, order=2, convect=true, sol_type=1,
+                                which=fill(true, length(x)))
+            return SE._calc_jac_res!(atmos, x, J, r, central, order, which,
                                         sol_type, true, false, true, true, convect, true, true,
                                         true, easy_sf, 5.0, step_ok, code, 1e-4, 0.0, false)
         end
@@ -263,6 +264,11 @@ end
         conv = vec(maximum(abs, J_dry; dims=1)) .> 1.0    # the others hold round-off
         @test conv[end-1] && conv[end]      # guard: convection reaches the ground
         @test all((abs.(J_on .- J_off .- J_dry) .< 1e-2 .* maximum(abs, J_dry; dims=1))[:, conv])
+
+        # no column to update: the residuals are still those of the full model
+        r = zeros(n)
+        @test jacobian!(x, zeros(n, n), r; which=fill(false, n))
+        @test r == residuals(x)
 
         # convection moves heat between cells and creates none, also next to a cooled cell with
         #    large, unequal fluxes on its sides
