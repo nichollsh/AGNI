@@ -226,9 +226,10 @@ module solve_energy
         ok::Bool = true
 
         # Evalulate residuals at x, without dry convection when this has its own derivative
-        split::Bool = convect && (easy_sf > 0.0) && any(which)
+        split::Bool        = convect && (easy_sf > 0.0) && any(which)
+        wide_convect::Bool = convect && !split
         ok = ok && _fev!(atmos, x, resid, sol_type, oceans, chem, rainout,
-                            latent, convect && !split, sens_heat, conduct, deep, easy_sf,
+                            latent, wide_convect, sens_heat, conduct, deep, easy_sf,
                             step_ok, code, compose=compose_jac)
 
         # For each level...
@@ -255,14 +256,14 @@ module solve_energy
             # Forward part (1 step)
             x_s[i] = x[i] + fd_s
             ok = ok && _fev!(atmos, x_s, rf1, sol_type, oceans, chem, rainout,
-                                latent, convect && !split, sens_heat, conduct, deep, easy_sf,
+                                latent, wide_convect, sens_heat, conduct, deep, easy_sf,
                                 step_ok, code)
 
             # Forward part (2 step)
             if order == 4
                 x_s[i] = x[i] + 2.0*fd_s
                 ok = ok && _fev!(atmos, x_s, rf2, sol_type, oceans, chem, rainout,
-                                    latent, convect && !split, sens_heat, conduct, deep, easy_sf,
+                                    latent, wide_convect, sens_heat, conduct, deep, easy_sf,
                                     step_ok, code)
             end
 
@@ -271,14 +272,14 @@ module solve_energy
                 # (1 step)
                 x_s[i] = x[i] - fd_s
                 ok = ok && _fev!(atmos, x_s, rb1, sol_type, oceans, chem, rainout,
-                                    latent, convect && !split, sens_heat, conduct, deep, easy_sf,
+                                    latent, wide_convect, sens_heat, conduct, deep, easy_sf,
                                     step_ok, code)
 
                 # (2 step)
                 if order == 4
                     x_s[i] = x[i] - 2.0*fd_s
                     ok = ok && _fev!(atmos, x_s, rb2, sol_type, oceans, chem, rainout,
-                                        latent, convect && !split, sens_heat, conduct, deep, easy_sf,
+                                        latent, wide_convect, sens_heat, conduct, deep, easy_sf,
                                         step_ok, code)
                 end
             end
@@ -319,11 +320,11 @@ module solve_energy
             end
         end # end levels
 
-        # Residuals of the full model, which leaves `atmos` in its state at x
-        if split
-            ok = ok && _fev!(atmos, x, resid, sol_type, oceans, chem, rainout,
-                                latent, convect, sens_heat, conduct, deep, easy_sf,
-                                step_ok, code)
+        # Residuals of the full model. This leaves `atmos` in its state at x, also after a failure
+        if any(which)
+            ok = _fev!(atmos, x, resid, sol_type, oceans, chem, rainout,
+                        latent, convect, sens_heat, conduct, deep, easy_sf,
+                        step_ok, code) && ok
         end
 
         return ok
@@ -333,8 +334,8 @@ module solve_energy
     **Limit the step of the solver to `dx_max`, in-place.**
 
     Each cell is limited on its own, so that thin cells which need a large change do not
-    hold back the dense cells. Where the cells are strongly coupled this can raise the cost.
-    So the step is scaled by a common factor instead, if the linear model predicts a lower
+    hold back the dense cells. Where the cells are strongly coupled this can raise the cost,
+    so the full step is scaled by a common factor instead if the linear model predicts a lower
     cost for that. By convexity of the norm, the predicted change of the cost is an upper
     bound to its derivative along the step.
 
@@ -346,21 +347,18 @@ module solve_energy
     - `cost::Function`              cost of a residual array (a norm)
 
     Returns:
-    - `Float64`                     change of the cost predicted by the linear model (negative)
+    - `Float64`                     change of the cost predicted by the linear model
     """
     function _limit_step!(dx::Array{Float64,1}, jac::Array{Float64,2},
                             resid::Array{Float64,1}, dx_max::Float64, cost::Function)::Float64
-        c0::Float64 = cost(resid)
-        s::Float64  = min(1.0, dx_max / maximum(abs, dx))
-        dx_cell = clamp.(dx, -dx_max, dx_max)
-        dc_cell::Float64 = cost(resid .+ jac * dx_cell) - c0
+        predict(d) = cost(resid .+ jac * d) - cost(resid)
 
-        if dc_cell < -s * c0
+        dx_cell = clamp.(dx, -dx_max, dx_max)
+        dx .*= min(1.0, dx_max / maximum(abs, dx))
+        if predict(dx_cell) < predict(dx)
             dx .= dx_cell
-            return dc_cell
         end
-        dx .*= s
-        return -s * c0
+        return predict(dx)
     end
 
     """
@@ -992,7 +990,7 @@ module solve_energy
                 lm_r2 = sum(abs2, r_cur)
                 for _ in 1:ls_max_steps
                     _lm_step!(x_dif, btb, btr, lml, lm_d, b_fac)
-                    clamp!(x_dif, -dx_max, dx_max)
+                    x_dif *= min(1.0, dx_max / maximum(abs, x_dif))
 
                     #    actual and predicted reductions in the squared residual norm
                     @. x_cur = x_old + x_dif
