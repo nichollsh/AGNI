@@ -384,7 +384,6 @@ module chemistry
 
                 # mix the evaporated gas into the layer: this dilutes all gases
                 #   dx is the number of evaporated moles per mole of gas in the layer
-                #   dx < 0 is an excess which condenses: only the dry gases replace it
                 dx = dp_sat / atmos.p[j]
                 dilution = 1.0 + max(dx, 0.0)
                 for g in atmos.gas_names
@@ -394,6 +393,11 @@ module chemistry
 
                 # flag as 'saturated' - somewhat a misnomer
                 atmos.gas_sat[c][j] = true
+
+                # dx < 0 is an excess which condenses: only the dry gases replace it
+                if dx < 0.0
+                    normalise_vmrs!(atmos, j)
+                end
 
                 # Recalculate layer mmw
                 atmos.layer_μ[j] = 0.0
