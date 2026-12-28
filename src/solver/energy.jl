@@ -316,7 +316,9 @@ module solve_energy
                     x_s[i] = x[i] + dx
                     _set_tmps!(atmos, x_s, sol_type)
                     atmosphere.calc_layer_props!(atmos)
-                    step_ok[] &= energy.convection!(atmos)
+                    convect_ok = energy.convection!(atmos)
+                    step_ok[] &= convect_ok
+                    ok &= convect_ok
                     copy(atmos.flux_cdry)
                 end
                 # Difference in temperature first, so that round-off creates no heat in the column
@@ -650,7 +652,7 @@ module solve_energy
         perturb::Array{Bool,1}   = falses(arr_len)      # Mask for levels which should be perturbed
         lml::Float64             = 1.0e-3               # Levenberg-Marquardt lambda parameter
         c_hist::Array{Float64,1} = Float64[]            # Cost history, for non-monotone linesearch
-        force_full::Bool         = false                # Broyden: finite-difference the Jacobian at next step?
+        force_full::Bool         = false                # Broyden: finite-difference the whole Jacobian next?
         jac_age::Int64           = 0                    # Broyden: steps since last finite-difference Jacobian
         rt_prev                  = atmos.rt_scheme      # Broyden: RT scheme used at previous step
         c_cur::Float64           = Inf                  # current cost (i)
@@ -883,6 +885,7 @@ module solve_energy
             #    finite differences, and golden-section search, which needs no smooth cost function
             if broyden && (plateau_i > plateau_n)
                 broyden = detect_plateau = false
+                linesearch = force_full = true
                 plateau_i = 0
                 ls_method = 1
                 stepflags *= "Bx-"
@@ -902,13 +905,14 @@ module solve_energy
                     jac_age += 1
                 end
 
-            elseif (step <= 2) || perturb_all || easy_step ||
+            elseif (step <= 2) || perturb_all || easy_step || force_full ||
                     (conv_val*perturb_trig < conv_atol + conv_rtol * c_max) ||
                     mod(step,perturb_mod)==0
                 # Update whole matrix when any of these are true:
                 #    - first step
                 #    - it was requested by the user
                 #    - easy_sf was increased
+                #    - the Broyden updates have just ended
                 #    - we are near global convergence
                 fill!(perturb, true)
             else
@@ -1148,7 +1152,7 @@ module solve_energy
                 #    step), and finite-difference the Jacobian at the next step if using Broyden
                 if !ls_ok
                     stepflags *= "Lf-"
-                    force_full = true
+                    force_full = broyden
                     if !(ls_alpha > 0.0)
                         ls_alpha = ls_min_scale
                     end

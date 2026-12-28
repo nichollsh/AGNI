@@ -27,6 +27,7 @@ These flags appear at each solver iteration:
 | `C2` / `C4`   | Central finite-difference scheme used (at 2nd or 4th order). |
 | `F2` / `F4`   | Forward finite-difference scheme used (at 2nd or 4th order). |
 | `Br`          | Jacobian obtained from a Broyden update, without finite differences. |
+| `Bx`          | The solver is not making progress with Broyden updates. From this step on it uses finite differences and golden-section search, and does not extrapolate steps (`P`). |
 | `Lm`          | Levenberg–Marquardt step, with its own damping instead of a linesearch. |
 | `Ls`          | A linesearch method was applied to scale the update step. |
 | `Lf`          | The non-monotone Armijo linesearch found no sufficient decrease; the best (or a minimal) step was taken. |
