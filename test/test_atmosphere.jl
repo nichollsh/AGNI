@@ -583,6 +583,10 @@ end
             atmos = _pgrid(p_boa, nlev, density; p_toa=p_toa)
             even  = _pgrid(p_boa, nlev, 1.0;     p_toa=p_toa)
             @test all(atmos.pl[1:end-1] .< atmos.p .< atmos.pl[2:end])
+            # generate_pgrid! sorts its levels at the end, so check the order before that too
+            x = collect(range(log10(p_toa), log10(p_toa)+max(log10(p_boa/p_toa), 1e-2); length=nlev))
+            atmosphere.concentrate_levels!(x, density)
+            @test all(diff(x) .> 0)
             @test atmos.pl[end] == even.pl[end]
             @test isapprox(atmos.pl[end-1], even.pl[end-1]; rtol=1e-12)
             @test isapprox(atmos.pl[1],     even.pl[1];     rtol=2e-2)
@@ -624,9 +628,12 @@ end
     @testset "levels_are_evenly_spaced_by_default" begin
         atmos = _setup_only()
         @test isapprox(atmos.surf_level_density, 1.0; rtol=1e-12)
-        dx = diff(log10.(_pgrid(1e6, 50, atmos.surf_level_density).pl))[1:end-2]
-        @test maximum(dx) - minimum(dx) < 1e-12
-        @test maximum(diff(log10.(_pgrid(1e6, 50, 1.5).pl))[1:end-2]) - minimum(dx) > 1e-3
+        # The even grid, built here from its definition: equal in every bit
+        x_low = 6.0*(1.0-1e-4)
+        x_mid = 0.6*x_low + (1.0-0.6)*range(-5.0, x_low; length=50)[end-1]
+        even  = 10.0 .^ vcat(range(-5.0, x_mid; length=49), x_low, 6.0)
+        @test _pgrid(1e6, 50, atmos.surf_level_density).pl == even
+        @test _pgrid(1e6, 50, 1.5).pl != even
     end
 
     # setup! must refuse a density below 1, above the maximum, or not a number, and name it

@@ -1010,10 +1010,12 @@ module atmosphere
         atmos.nlev_c         =  nlev_centre
         atmos.nlev_l         =  atmos.nlev_c + 1
         _check_range("Number of levels", atmos.nlev_c; min=NLEV_minimum) || return false
-        # NaN would pass the range check
-        atmos.surf_level_density = isnan(surf_level_density) ? 0.0 : surf_level_density
-        _check_range("Surface level density", atmos.surf_level_density;
-                            min=1.0, max=SURF_LEVEL_DENSITY_MAX) || return false
+        atmos.surf_level_density = surf_level_density
+        if !(1.0 <= surf_level_density <= SURF_LEVEL_DENSITY_MAX)  # true for NaN too
+            @error "Surface level density is out of range"
+            @error "    Got: 1.0 <= $surf_level_density <= $SURF_LEVEL_DENSITY_MAX"
+            return false
+        end
 
         atmos.tmp_surf =        max(tmp_surf, atmos.tmp_floor)
         atmos.grav_surf =       max(1.0e-7, gravity)
@@ -1790,21 +1792,21 @@ module atmosphere
     Moves the levels between the first and the second-to-last one, which stay in place, such
     that their density in log10(p) rises smoothly from 1 at the top of the model to `density`
     at the surface. 2/9 of the rise lies 3 dex above the second-to-last level, and the rest
-    0.6 dex above it.
+    0.6 dex above it, so that `density=5.5` gives 1, 2 and 5.5 in the 3 zones.
 
     Arguments:
-    - `pl::Array{Float64,1}`        log10 pressure at evenly spaced cell-edges, increasing.
+    - `pl::Array{Float64,1}`        log10 pressure at cell-edges, increasing, evenly spaced above the 2 deepest cells.
     - `density::Float64`            density of levels at the surface, relative to the top.
     """
     function concentrate_levels!(pl::Array{Float64,1}, density::Float64)
-        # Distance to the surface [dex]
+        # Distance to the second-to-last level [dex], negative upwards
         x = collect(Float64, range(start=pl[1]-pl[end-1], stop=0.0, length=20001))
 
-        # Cumulative count of levels. Each smooth step is 0.2 dex wide
-        ramp(y) = 0.5 * (y + 0.2*log(cosh(y/0.2)))
+        # Integral of the density of levels [dex]. ramp is the integral of (1 + tanh(y/0.2))/2
+        ramp(y) = max(y, 0.0) + 0.1*log1p(exp(-10.0*abs(y)))
         cumul   = @. x + (density-1.0) * (2/9*ramp(x+3.0) + 7/9*ramp(x+0.6))
 
-        # Keep the count of levels above each level, as a fraction of the whole
+        # Keep the number of levels above each level, as a fraction of the whole
         frac = @. (pl[2:end-2] - pl[1]) / (pl[end-1] - pl[1])
         x_of_cumul = interpolate((cumul,), x, Gridded(Linear()))
         pl[2:end-2] .= pl[end-1] .+ x_of_cumul.(cumul[1] .+ frac .* (cumul[end]-cumul[1]))
@@ -1853,8 +1855,8 @@ module atmosphere
                                                             stop=p_mid,
                                                             length=atmos.nlev_l-2))
 
-        # Concentrate levels towards the surface
-        if atmos.surf_level_density > 1.0
+        # Concentrate levels towards the surface, unless the column spans almost no pressure
+        if atmos.surf_level_density > 1.0 && atmos.pl[end-1] - atmos.pl[1] > 1e-2
             concentrate_levels!(atmos.pl, atmos.surf_level_density)
         end
 
