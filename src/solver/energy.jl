@@ -178,8 +178,9 @@ module solve_energy
     **Calculate the Jacobian and residuals at `x` using a finite-difference scheme.**
 
     Internally allocates its own scratch arrays rather than requiring the caller's
-    preallocated buffers. Dry convection has its own central difference, with a width of
-    1e-9 `x`, at a fixed composition.
+    preallocated buffers. With `split_convect`, dry convection has its own central difference,
+    with a width of 1e-9 `x`, at a fixed composition. This is the slope at `x` alone. A matrix
+    which Broyden updates reuse over many steps needs the mean slope over a wider difference.
 
     Arguments:
     - `atmos::Atmos_t`                  the atmosphere struct instance to be used/modified.
@@ -197,6 +198,7 @@ module solve_energy
     - `fd_rel::Float64`                 finite difference: relative width (dx/x) of the difference (rtol)
     - `fd_abs::Float64`                 finite difference: absolute width (dx) of the difference (atol)
     - `compose_jac::Bool`               recalculate composition when evaluating residuals at `x`?
+    - `split_convect::Bool`             use a separate, narrower difference for dry convection?
 
     Returns:
     - `Bool`                            false if any underlying `_fev!` call failed, true otherwise
@@ -210,7 +212,8 @@ module solve_energy
                                 latent::Bool, convect::Bool, sens_heat::Bool, conduct::Bool,
                                 deep::Bool, easy_sf::Float64, tmp_pad::Float64,
                                 step_ok::Ref{Bool}, code::Ref{STATUSCODE},
-                                fd_rel::Float64, fd_abs::Float64, compose_jac::Bool)::Bool
+                                fd_rel::Float64, fd_abs::Float64, compose_jac::Bool;
+                                split_convect::Bool=true)::Bool
 
         arr_len::Int64 = length(x)
 
@@ -226,7 +229,7 @@ module solve_energy
         ok::Bool = true
 
         # Evalulate residuals at x, without dry convection when this has its own derivative
-        split::Bool        = convect && (easy_sf > 0.0) && any(which)
+        split::Bool        = split_convect && convect && (easy_sf > 0.0) && any(which)
         wide_convect::Bool = convect && !split
         ok = ok && _fev!(atmos, x, resid, sol_type, oceans, chem, rainout,
                             latent, wide_convect, sens_heat, conduct, deep, easy_sf,
@@ -480,7 +483,7 @@ module solve_energy
     - `easy_start::Bool`                improve convergence reliability; introduce convection and latent heat gradually
     - `grey_start::Bool`                improve convergence reliability; obtain double-grey solution first
     - `ls_method::Int64`                linesearch algorithm (0: None, 1: golden, 2: backtracking, 3: non-monotone Armijo)
-    - `broyden::Bool`                   update the Jacobian with Broyden's method, instead of finite-differencing it at every step?
+    - `broyden::Bool`                   update the Jacobian with Broyden's method, instead of finite-differencing it at every step? A plateau ends this, and then selects `ls_method=1`
     - `conv_type::Int64`                convergence type (1: cost function, 2: median residual, 3: mean residual)
     - `detect_plateau::Bool`            assist solver when it is stuck in a region of small dF/dT
     - `perturb_all::Bool`               always recalculate entire Jacobian matrix? Otherwise updates columns only as required
@@ -876,6 +879,15 @@ module solve_energy
                 easy_sf = 1.0
             end
 
+            # On a plateau the matrix from the Broyden updates has gone stale. From here on use
+            #    finite differences, and golden-section search, which needs no smooth cost function
+            if broyden && (plateau_i > plateau_n)
+                broyden = detect_plateau = false
+                plateau_i = 0
+                ls_method = 1
+                stepflags *= "Bx-"
+            end
+
             # Determine which parts of the Jacobian matrix need to be updated
             @debug "        jacobian"
             if broyden
@@ -922,7 +934,7 @@ module solve_energy
                                     sol_type, oceans, chem, rainout,
                                     latent, convect, sens_heat, conduct, deep,
                                     easy_sf, tmp_pad, step_ok, code,
-                                    fd_rel, fd_abs, compose_jac)
+                                    fd_rel, fd_abs, compose_jac, split_convect=!broyden)
                     code[] = CODE_OBJ
                     break
                 end
@@ -933,7 +945,7 @@ module solve_energy
                                     sol_type, oceans, chem, rainout,
                                     latent, convect, sens_heat, conduct, deep,
                                     easy_sf, tmp_pad, step_ok, code,
-                                    fd_rel, fd_abs, compose_jac)
+                                    fd_rel, fd_abs, compose_jac, split_convect=!broyden)
                     code[] = CODE_OBJ
                     break
                 end
