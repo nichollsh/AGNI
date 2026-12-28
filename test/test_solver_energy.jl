@@ -464,6 +464,30 @@ end
         @test isapprox(tmp_0, tmp_f; rtol=1e-12)
     end
 
+    # Thin cells at the top can need a much larger change than the dense cells below. The
+    #    limit dx_max on a thin cell must not shorten the steps of the dense cells.
+    @testset "step_limit_of_thin_cells_leaves_dense_cells_free" begin
+        atmos = atmosphere.Atmos_t()
+        @test atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, "greygas",
+                                1000.0, 1.0, 0.0, 60.0, 500.0, 10.0, 6.37e6,
+                                30, 100.0, 1e-8, Dict("H2O" => 1.0), "";
+                                real_gas=false, thermo_functions=false,
+                                flag_rayleigh=false, flag_cloud=false)
+        @test atmosphere.allocate!(atmos, ""; check_safe_gas=false)
+        kw = (sol_type=1, modplot=0, save_frames=false, conv_atol=1e-1, conv_rtol=1e-3,
+                ls_method=1, perturb_all=true, latent=false)
+        @test SE.solve_energy!(atmos; kw..., max_steps=100)
+        tmp_eq = copy(atmos.tmp)
+
+        # 1000 K at 10 K per step takes 100 steps; the cells below need about 2 steps
+        atmos.tmp[1:3]   .+= 1000.0
+        atmos.tmp[4:end] .*= 1.005
+        @test SE.solve_energy!(atmos; kw..., dx_max=10.0, max_steps=20)
+        @test maximum(abs, atmos.tmp[10:end] .- tmp_eq[10:end]) < 0.5
+        @test atmos.tmp[1] - tmp_eq[1] > 500.0  # guard: the limit still holds for the top
+        atmosphere.deallocate!(atmos)
+    end
+
     # In dense gas a tiny superadiabatic excess carries the whole convective flux. A finite
     #    difference wider than this excess gives a wrong derivative, and the solver stalls.
     @testset "dense_convective_column_converges" begin
