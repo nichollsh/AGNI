@@ -521,6 +521,9 @@ end
         return ok, tmp, nrt, [string(l.message) for l in logs]
     end
 
+    # flags of each solver step, from the table in the log
+    _flags(logs) = [last(split(m)) for m in logs if occursin(r"^\s+\d+\s", m)]
+
     # The Levenberg-Marquardt step solves (b'b + λD) dx = -b'r. As λ → 0 it must equal
     #    the Newton step, its D-scaled length must shrink monotonically as λ grows, and for
     #    large λ it must turn towards the scaled gradient direction -D⁻¹b'r/λ.
@@ -615,26 +618,24 @@ end
     # On a plateau the matrix from the Broyden updates has gone stale. The solver must return
     #    to finite differences at each step, not lengthen a step that comes from this matrix.
     @testset "broyden_updates_end_on_a_plateau" begin
-        flags(logs) = [last(split(m)) for m in logs if occursin(r"^\s+\d+\s", m)]
         # every step which changes the cost by less than a factor of 100 counts as a plateau
         plateau = (sol_type=3, ls_method=3, broyden=true, plateau_r=0.01)
         ok, tmp, _, logs = _solve(; plateau..., plateau_n=1)
-        f = flags(logs)
-        n = findlast(contains("Br"), f)
+        f = _flags(logs)
         @test ok
-        @test !isnothing(n) && n < length(f)                # Broyden steps, then no more
-        @test all(contains("C2"), f[n+1:end])
-        @test count(contains("Bx"), f) == 1
+        @test findall(contains("Bx"), f) == [4]             # steps 2 and 3 are the plateau
+        @test all(contains("Br"), f[2:3])                   # Broyden steps, then no more
+        @test all(contains("C2"), f[4:end])
         @test !any(contains(r"(^|-)P(-|$)"), f)
         @test isapprox(tmp, _solve(sol_type=3, ls_method=3)[2]; atol=0.1)
 
         # guard: with finite differences at each step a plateau still lengthens the step
         _, _, _, logs = _solve(; plateau..., plateau_n=1, broyden=false, max_steps=10)
-        @test any(contains(r"(^|-)P(-|$)"), flags(logs))
+        @test any(contains(r"(^|-)P(-|$)"), _flags(logs))
 
         # without the detection of plateaus the Broyden updates go on
         _, _, _, logs = _solve(; plateau..., plateau_n=1, detect_plateau=false)
-        @test !any(contains("Bx"), flags(logs)) && any(contains("Br"), flags(logs))
+        @test !any(contains("Bx"), _flags(logs)) && any(contains("Br"), _flags(logs))
     end
 
     # Thin cells at the top can need a much larger change than the dense cells below. The
@@ -673,16 +674,28 @@ end
                                 flag_rayleigh=false, flag_cloud=false,
                                 κ_grey_lw=10.0/3e10, κ_grey_sw=0.1/3e10)
         @test atmosphere.allocate!(atmos, ""; check_safe_gas=false)
-        setpt.isothermal!(atmos, 800.0)
-        setpt.dry_adiabat!(atmos)
-        setpt.stratosphere!(atmos, 200.0)
+        finite = (ls_method=1, ls_increase=1.1, dx_max=30.0, broyden=false)
+        # central and forward differences at each step, then a start with Broyden updates
+        for kw in ((; finite..., fdc=true), (; finite..., fdc=false),
+                    (ls_method=3, ls_increase=0.7, dx_max=15.0, broyden=true))
+            setpt.isothermal!(atmos, 800.0)
+            setpt.dry_adiabat!(atmos)
+            setpt.stratosphere!(atmos, 200.0)
+            logs, ok = Test.collect_test_logs(; min_level=Logging.Info) do
+                SE.solve_energy!(atmos; sol_type=1, solve_kw..., kw..., perturb_all=true, latent=false)
+            end
+            @test ok
+            @test maximum(abs, atmos.flux_dif) < 1e-4 * maximum(abs, atmos.flux_tot)
 
-        _, ok = Test.collect_test_logs() do
-            SE.solve_energy!(atmos; sol_type=1, solve_kw..., dx_max=30.0, ls_method=1,
-                                ls_increase=1.1, perturb_all=true, broyden=false, latent=false)
+            # onset of convection makes a kink in the cost: Armijo fails here ("Lf"), and so
+            #    golden-section search must take over when the Broyden updates end
+            if kw.broyden
+                f = _flags([string(l.message) for l in logs])
+                n = findfirst(contains("Bx"), f)
+                @test !isnothing(n) && any(contains("Ls"), f[n:end])
+                @test !any(contains("Lf"), f[n:end])
+            end
         end
-        @test ok
-        @test maximum(abs, atmos.flux_dif) < 1e-4 * maximum(abs, atmos.flux_tot)
 
         # discrimination guard: some convecting layer has an excess more than 10 times
         #    smaller than the change of the lapse rate over the default difference (1e-4 T)
