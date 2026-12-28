@@ -122,7 +122,7 @@ Gauss-Newton and Levenberg–Marquardt [marquardt_algorithm_1963](@citep) method
 
 Three stabilisation strategies are applied to $\bm{d}$:
 1. **Nudging**: when the model is stuck at a local minimum ($|\bm{d}|$ is on a plateau), $\bm{d}$ is scaled up.
-2. **Clipping**: when $|\bm{d}| > d_\text{max}$, the step is scaled back by a factor $s \le 1$ to $d_\text{max} \hat{\bm{d}}$ to prevent instabilities from the non-convex solution space.
+2. **Clipping**: each element of $\bm{d}$ is limited to the range $\pm d_\text{max}$ to prevent instabilities from the non-convex solution space. The limit applies to each cell on its own, so that thin cells at the top of the atmosphere which need a large change do not shorten the step of the dense cells below. The factor $s = \min(1,\, d_\text{max} / \max_l |d_l|)$ is the fraction of the step left in the most limited cell.
 3. **Line search**: $\bm{d}$ is scaled by a factor $\alpha$, chosen to reduce the cost. AGNI provides golden-section and backtracking searches, which are applied when the full step would not reduce the cost by enough. It also provides a non-monotone Armijo search [grippo_nonmonotone_1986](@citep), which tries the full step first and then backtracks, accepting the first $\alpha$ which satisfies
 ```math
 \mathcal{C}(\bm{x}_k + \alpha \bm{d}) \le \max_{0 \le j < M} \mathcal{C}(\bm{x}_{k-j}) - c_1\, \alpha\, s\, \mathcal{C}(\bm{x}_k)

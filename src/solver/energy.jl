@@ -434,7 +434,7 @@ module solve_energy
 
     Optional solver arguments:
     - `dx_min::Float64`                 minimum step size [K]
-    - `dx_max::Float64`                 maximum step size [K]
+    - `dx_max::Float64`                 maximum step size of each cell [K]
     - `tmp_pad::Float64`                padding around hard limits on temperature floor & ceiling values
     - `max_steps::Int64`                maximum number of solver steps
     - `max_runtime::Float64`            maximum runtime in wall-clock seconds
@@ -610,7 +610,7 @@ module solve_energy
         #    other solver variables
         perturb::Array{Bool,1}   = falses(arr_len)      # Mask for levels which should be perturbed
         lml::Float64             = 1.0e-3               # Levenberg-Marquardt lambda parameter
-        s_clip::Float64          = 1.0                  # Scale factor applied to step by dx_max
+        s_clip::Float64          = 1.0                  # Smallest fraction of the step left by dx_max
         c_hist::Array{Float64,1} = Float64[]            # Cost history, for non-monotone linesearch
         force_full::Bool         = false                # Broyden: finite-difference the Jacobian at next step?
         jac_age::Int64           = 0                    # Broyden: steps since last finite-difference Jacobian
@@ -985,9 +985,10 @@ module solve_energy
             end
 
             # Max step size
-            #    limited by user requirement, without changing direction of dx vector
+            #    limited in each cell on its own, so that thin cells which need a large
+            #    change do not shorten the step of the dense cells
             s_clip = min(1.0, dx_max / maximum(abs, x_dif))
-            x_dif *= s_clip
+            clamp!(x_dif, -dx_max, dx_max)
 
             # Extrapolate step if on plateau.
             #    This acts to give the solver a 'nudge' in (hopefully) the right direction.
@@ -1094,7 +1095,7 @@ module solve_energy
                 end
 
                 # Cost at x_old, and its directional derivative along x_dif. For a Newton
-                #    step this is the negative of the cost, scaled by s_clip, for any p-norm.
+                #    step this is the negative of the cost, scaled by s_clip (the most limited cell).
                 ls_c0 = _cost(r_base)
                 push!(c_hist, ls_c0)
                 ls_alpha, ls_cost, _, ls_ok = armijo(_ls_merit, ls_c0, -s_clip * ls_c0;
