@@ -464,6 +464,40 @@ end
         @test isapprox(tmp_0, tmp_f; rtol=1e-12)
     end
 
+    # In dense gas a tiny superadiabatic excess carries the whole convective flux. A finite
+    #    difference wider than this excess gives a wrong derivative, and the solver stalls.
+    @testset "dense_convective_column_converges" begin
+        atmos = atmosphere.Atmos_t()
+        # 3e5 bar with an optical depth of 1, so that convection carries heat at depth
+        @test atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, "greygas",
+                                10.0, 1.0, 0.0, 60.0, 800.0, 10.0, 6.37e6,
+                                40, 3e5, 1e-5, Dict("H2O" => 1.0), "";
+                                real_gas=false, thermo_functions=false,
+                                flag_rayleigh=false, flag_cloud=false,
+                                κ_grey_lw=10.0/3e10, κ_grey_sw=0.1/3e10)
+        @test atmosphere.allocate!(atmos, ""; check_safe_gas=false)
+        setpt.isothermal!(atmos, 800.0)
+        setpt.dry_adiabat!(atmos)
+        setpt.stratosphere!(atmos, 200.0)
+
+        logs, ok = Test.collect_test_logs() do
+            SE.solve_energy!(atmos; sol_type=1, solve_kw..., dx_max=30.0, ls_method=1,
+                                ls_increase=1.1, perturb_all=true, broyden=false, latent=false)
+        end
+        @test ok
+        @test maximum(abs, atmos.flux_dif) < 1e-4 * maximum(abs, atmos.flux_tot)
+
+        # discrimination guard: some convecting layer has an excess more than 10 times
+        #    smaller than the change of the lapse rate over the default difference (1e-4 T)
+        ∇_ad = @. (AGNI.phys.R_gas / atmos.layer_μ) / atmos.layer_cp
+        dlnp = diff(log.(atmos.p))
+        exc  = diff(log.(atmos.tmp)) ./ dlnp .- ∇_ad[2:end]
+        conv = findall(>(0.0), exc)
+        @test !isempty(conv)
+        @test maximum(1e-4 ./ (dlnp[conv] .* exc[conv])) > 10.0
+        atmosphere.deallocate!(atmos)
+    end
+
     # Regression: with hundreds of levels, the running product of LU pivots underflows to
     #    zero, so the former determinant-based test reported this well-conditioned Jacobian
     #    as singular and the solver stopped at its first step. Singularity must instead be
