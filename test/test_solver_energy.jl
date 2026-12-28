@@ -330,8 +330,10 @@ end
         _, ok = Test.collect_test_logs() do
             jacobian!(x_nr, J_on; which, central=false)
         end
-        @test !ok
-        atmos.Kzz_type = Kzz_type; step_ok[] = true
+        @test !ok && !step_ok[]
+        atmos.Kzz_type = Kzz_type
+        @test jacobian!(x_nr, J_on; which) && !step_ok[]        # an earlier failure stays known
+        step_ok[] = true
 
         # without convection there is no convective derivative
         jacobian!(x, J_off; convect=false)
@@ -650,6 +652,14 @@ end
         @test !any(occursin("Br", m) for m in logs_0)
         @test nrt_0 == nrt_f
         @test isapprox(tmp_0, tmp_f; rtol=1e-12)
+
+        # a failed Armijo search asks for a new matrix when Broyden updates are in use. Without
+        #    them it leaves the choice of the columns to `perturb_all`
+        fail = (sol_type=3, ls_method=3, ls_max_steps=0, max_steps=4, detect_plateau=false,
+                convect=false, perturb_crit=1e30, perturb_trig=1e30)
+        f = _flags(_solve(; fail..., broyden=true)[4])
+        @test all(contains("Lf"), f) && !any(contains("Br"), f)
+        @test _solve(; fail..., perturb_all=false)[3] < _solve(; fail..., perturb_all=true)[3]
     end
 
     # On a plateau the matrix from the Broyden updates has gone stale. The solver must return
