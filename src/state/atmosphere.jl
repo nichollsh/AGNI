@@ -1855,7 +1855,8 @@ module atmosphere
                                                             stop=p_mid,
                                                             length=atmos.nlev_l-2))
 
-        # Concentrate levels towards the surface, unless the column spans almost no pressure
+        # Concentrate levels towards the surface. Very short columns stay even: there the
+        # second-to-last level can lie above the top one, and the interpolation fails.
         if atmos.surf_level_density > 1.0 && atmos.pl[end-1] - atmos.pl[1] > 1e-2
             concentrate_levels!(atmos.pl, atmos.surf_level_density)
         end

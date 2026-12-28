@@ -571,9 +571,9 @@ end
         return atmos
     end
 
-    # Every grid must be strictly ordered and keep both end pressures [Pa]. The columns are Mars
-    # (6 mbar), a hot thin atmosphere (73 bar), 230 kbar, and columns with nearly equal end
-    # pressures (as in make_transparent!), below and above 1 Pa.
+    # Every grid must be strictly ordered and keep the end pressures of the even grid [Pa]. The
+    # columns are Mars (6 mbar), a hot thin atmosphere (73 bar), 230 kbar, and columns with nearly
+    # equal end pressures (as in make_transparent!), where generate_pgrid! moves the top upwards.
     @testset "concentrated_levels_are_ordered_and_keep_both_ends" begin
         for (p_toa, p_boa) in ((1e-5, 6e2), (1e-5, 7.3e6), (1e-5, 2.3e10), (1e-5, 1.1e-5),
                                 (10.0, 10.0011), (1e5, 10.0^(5/0.9999)), (1e5, 1.001e5),
@@ -583,13 +583,19 @@ end
             atmos = _pgrid(p_boa, nlev, density; p_toa=p_toa)
             even  = _pgrid(p_boa, nlev, 1.0;     p_toa=p_toa)
             @test all(atmos.pl[1:end-1] .< atmos.p .< atmos.pl[2:end])
-            # generate_pgrid! sorts its levels at the end, so check the order before that too
-            x = collect(range(log10(p_toa), log10(p_toa)+max(log10(p_boa/p_toa), 1e-2); length=nlev))
-            atmosphere.concentrate_levels!(x, density)
-            @test all(diff(x) .> 0)
-            @test atmos.pl[end] == even.pl[end]
+            @test isapprox(atmos.pl[end], p_boa; rtol=1e-12)
             @test isapprox(atmos.pl[end-1], even.pl[end-1]; rtol=1e-12)
-            @test isapprox(atmos.pl[1],     even.pl[1];     rtol=2e-2)
+            @test isapprox(atmos.pl[1],     even.pl[1];     rtol=1e-6)
+            # generate_pgrid! sorts its levels at the end, so check the order before that too
+            if p_boa > 1.15*p_toa
+                x = log10.(even.pl)
+                atmosphere.concentrate_levels!(x, density)
+                @test all(diff(x) .> 0)
+                @test maximum(abs.(log10.(atmos.pl) .- x)) < 1e-6
+                @test isapprox(atmos.pl, even.pl; rtol=1e-9) == (density < 1.1)
+            elseif p_boa < 1.02*p_toa
+                @test atmos.pl == even.pl
+            end
         end
     end
 
