@@ -264,6 +264,13 @@ end
         @test conv[end-1] && conv[end]      # guard: convection reaches the ground
         @test all((abs.(J_on .- J_off .- J_dry) .< 1e-2 .* maximum(abs, J_dry; dims=1))[:, conv])
 
+        # convection moves heat between cells and creates none, also next to a cooled cell with
+        #    large, unequal fluxes on its sides
+        x_cold = copy(x); x_cold[end-2] *= 0.98
+        jacobian!(x_cold, J_on); jacobian!(x_cold, J_off; convect=false)
+        gain = vec(sum(J_on .- J_off; dims=1))
+        @test maximum(abs, gain) < 1e-12 * maximum(abs, J_on)
+
         # a column stable by 1e-7 in the lapse rate: the difference must not start convection
         ∇_ad = AGNI.phys.R_gas / (atmos.layer_μ[1] * atmos.layer_cp[1])    # constant here
         x_st = @. atmos.tmp_surf * (atmos.p / atmos.p[end])^(∇_ad - 1e-7)
@@ -276,7 +283,16 @@ end
         jacobian!(x, J_off; convect=false)
         @test maximum(abs, J_off .- reference(false)) < 1e-3 * maximum(abs, J_off)
 
-        # a failed evaluation is reported, and leaves the fluxes of the full model at x
+        # a failure of 1 changed column alone is reported, though the residuals at x are finite
+        atmos.skin_k = floatmax(); atmos.skin_d = 1e-3; atmos.tmp_magma = atmos.tmp_surf
+        x2 = [x; atmos.tmp_surf]; r2 = zeros(n+1)
+        _, ok = Test.collect_test_logs() do
+            jacobian!(x2, zeros(n+1, n+1), r2; sol_type=2)
+        end
+        @test all(isfinite, r2)     # guard
+        @test !ok
+
+        # a failure at x is reported, and leaves the fluxes of the full model at x
         x4 = [x; atmos.tmp_surf]; atmos.target_olr = NaN
         _, ok = Test.collect_test_logs() do
             jacobian!(x4, zeros(n+1, n+1), zeros(n+1); sol_type=4)
@@ -313,7 +329,11 @@ end
         @test isapprox(SE._limit_step!(dx, J3, r3, 1.0, cost), -1.5; rtol=1e-12)
         @test isapprox(dx, [0.5, 1.0]; rtol=1e-12)
 
-        # a direction which does not solve the linear system: the change is that of the step
+        # a direction which does not solve the linear system: both steps are measured
+        J4 = [-4.0 1.0; 3.0 -2.0]; r4 = [0.0, -4.0]; dx = [3.0, 1.0]
+        dc = SE._limit_step!(dx, J4, r4, 1.0, cost)
+        @test dx == [1.0, 1.0]
+        @test isapprox(dc, cost(r4 .+ J4 * dx) - cost(r4); rtol=1e-12)
         dx = [-4.0, 0.0]
         dc = SE._limit_step!(dx, J3, r3, 1.0, cost)
         @test isapprox(dc, cost(r3 .+ J3 * dx) - cost(r3); rtol=1e-12)
