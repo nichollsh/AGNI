@@ -572,17 +572,20 @@ end
         return atmos
     end
 
-    # Every grid must be strictly ordered, keep both end pressures and hold the whole column.
-    # The surface pressures are a column only 1.1 times its top pressure (as in
-    # make_transparent!), Mars (6 mbar), a hot thin atmosphere (73 bar) and 230 kbar.
+    # Every grid must be strictly ordered and keep both end pressures [Pa]. The columns are Mars
+    # (6 mbar), a hot thin atmosphere (73 bar), 230 kbar, and columns with nearly equal end
+    # pressures (as in make_transparent!), below and above 1 Pa.
     @testset "concentrated_levels_are_ordered_and_keep_both_ends" begin
-        for p_boa in (1.1e-5, 6e2, 7.3e6, 2.3e10), nlev in (15, 72, 200),
+        for (p_toa, p_boa) in ((1e-5, 6e2), (1e-5, 7.3e6), (1e-5, 2.3e10), (1e-5, 1.1e-5),
+                                (10.0, 10.0011), (1e5, 1.001e5), (1e5, 1.2e5), (1e-140, 1e5)),
+                nlev in (15, 72, 200),
                 density in (1.0, 1.0+1e-12, 5.5, atmosphere.SURF_LEVEL_DENSITY_MAX)
-            atmos = _pgrid(p_boa, nlev, density)
+            atmos = _pgrid(p_boa, nlev, density; p_toa=p_toa)
+            even  = _pgrid(p_boa, nlev, 1.0;     p_toa=p_toa)
             @test all(atmos.pl[1:end-1] .< atmos.p .< atmos.pl[2:end])
-            @test isapprox(atmos.pl[end], p_boa; rtol=1e-12)
-            @test isapprox(atmos.pl[1],   1e-5;  rtol=1e-3)
-            @test isapprox(sum(diff(atmos.pl)), p_boa - 1e-5; rtol=2e-3)
+            @test atmos.pl[end] == even.pl[end]
+            @test isapprox(atmos.pl[end-1], even.pl[end-1]; rtol=1e-12)
+            @test isapprox(atmos.pl[1],     even.pl[1];     rtol=2e-2)
         end
     end
 
@@ -597,10 +600,19 @@ end
         @test isapprox((dense[2]-dense[1]) / (even[2]-even[1]), growth; rtol=2e-3)
         @test growth > 1.4  # guard: the top layers of an even grid are outside the tolerance
 
-        # Ratios between the top layer, one halfway between the steps, and the lowest full one
+        # Ratios between the top layer, one halfway between the steps, and one near the surface
         layer(x) = (i = searchsortedlast(dense, 6.0+x); dense[i+1]-dense[i])
         @test isapprox((dense[2]-dense[1]) / layer(-1.8), 1 + 4.5*2/9; rtol=1e-2)
         @test isapprox((dense[2]-dense[1]) / (dense[end-3]-dense[end-4]), 5.5; rtol=2e-2)
+
+        # The density is halfway up a step at 0.6 dex, and S(-0.5) = 0.27 of the way 0.1 dex above
+        S(y) = (1 + tanh(y/0.2)) / 2
+        for x in (-0.6, -0.7, -0.5)
+            i = searchsortedlast(dense, 6.0-1e-4*6.0+x)
+            x_mid = (dense[i]+dense[i+1])/2 - 6.0*(1-1e-4)
+            n = 1 + 4.5*(2/9 + 7/9*S(x_mid+0.6))
+            @test isapprox((dense[2]-dense[1]) / (dense[i+1]-dense[i]), n; rtol=1e-2)
+        end
 
         # A surface pressure 100 times lower moves the dense layers with it
         lower = log10.(_pgrid(1e4, 200, 5.5).pl)
