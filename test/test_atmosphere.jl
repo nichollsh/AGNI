@@ -534,8 +534,7 @@ end
     end
 
     # -----------------------------------------------------------------
-    # generate_pgrid! needs only the pressures, level counts and surf_level_density, so
-    # this is tested without calling setup!() or allocate!() at all.
+    # generate_pgrid! needs no setup!() and no allocate!(), only the fields set here.
     # -----------------------------------------------------------------
     @testset "generate_pgrid_low_pressure_ratio" begin
         atmos = atmosphere.Atmos_t()
