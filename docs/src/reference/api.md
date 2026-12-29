@@ -14,9 +14,9 @@ Modules = [AGNI.diagnostics]
 ```
 
 ## Energy flux calculations
-Functions from `energy.jl`.
+Functions from `energy.jl`, and from `moist.jl` for parcels of gas that condense.
 ```@autodocs
-Modules = [AGNI.energy]
+Modules = [AGNI.energy, AGNI.moist]
 ```
 
 ## Aerosol optical properties

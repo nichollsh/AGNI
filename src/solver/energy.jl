@@ -18,7 +18,7 @@ module solve_energy
     import ..chemistry
     import ..ocean
     import ..golden: gs_search
-    import ..linesearch: armijo, nonmonotone_ref, broyden_update!
+    import ..linesearch: armijo, nonmonotone_ref, broyden_update!, norm_slope
 
     # Status codes for solver
     @enum STATUSCODE begin
@@ -34,6 +34,15 @@ module solve_energy
 
         CODE_99  = 99 # default code (failure)
     end
+
+    # Width of the finite differences for the flux of moist convection [relative, K]. The gradient
+    # of a condensing column exceeds the moist one by 3e-5 to 3e-4 only.
+    const FD_MOIST_REL::Float64 = 1e-7
+    const FD_MOIST_ABS::Float64 = 1e-8
+
+    # Largest damping of the Newton step [W m-2 K-1], the response of a black body at 76 K. This is
+    # far below the response of the hot levels which carry the flux, so it hardly slows them.
+    const DAMP_MAX::Float64 = 0.1
 
 
     """
@@ -175,6 +184,38 @@ module solve_energy
     end  # end _fev!
 
     """
+    **Difference of the convective flux across each layer at the solution array `x`** [W m-2]
+
+    This is the convective part of the residuals of `_fev!`: no convective flux enters the ground.
+    """
+    function _convective_dif!(atmos::atmosphere.Atmos_t, x::Array{Float64,1}, sol_type::Int64,
+                                easy_sf::Float64, step_ok::Ref{Bool})::Array{Float64,1}
+        _set_tmps!(atmos, x, sol_type)
+        atmosphere.calc_layer_props!(atmos)
+        step_ok[] &= energy.convection!(atmos)
+        return easy_sf .* diff(atmos.flux_cdry)
+    end
+
+    """
+    **Add a damping `h` [W m-2 K-1] to the diagonal of a Jacobian matrix, in place.**
+
+    This is an implicit time step in which every level stores heat, so a level which is too thin
+    to change any flux keeps its temperature, where round-off sets the bare Newton step for it. The
+    solver takes `h` of at most `DAMP_MAX`, and lets it fall with the residuals, so the last steps
+    are close to Newton steps: pseudo-transient continuation, Kelley et al. (2008,
+    doi:10.1137/07069866X), eqs. 1.4 and 1.5.
+
+    The residual of a cell falls when that cell warms, so `h` is subtracted there. The residual
+    of the surface (row `nlev_c+1`) rises, except when a target OLR is solved for (`sol_type=4`).
+    """
+    function _damp_diagonal!(jac::Array{Float64,2}, h::Float64, nlev_c::Int64, sol_type::Int64)
+        for i in axes(jac, 1)
+            jac[i,i] += (i > nlev_c && sol_type != 4) ? h : -h
+        end
+        return nothing
+    end
+
+    """
     **Calculate the Jacobian and residuals at `x` using a finite-difference scheme.**
 
     Internally allocates its own scratch arrays rather than requiring the caller's
@@ -224,10 +265,16 @@ module solve_energy
 
         ok::Bool = true
 
+        # Moist convection is differentiated on its own, with narrow differences
+        split::Bool = atmos.mlt_moist && convect
+
         # Evalulate residuals at x
         ok = ok && _fev!(atmos, x, resid, sol_type, oceans, chem, rainout,
                             latent, convect, sens_heat, conduct, deep, easy_sf,
                             step_ok, code, compose=compose_jac)
+        r_base = copy(resid)    # residuals without the flux that is differentiated on its own
+        layers = 1:atmos.nlev_c
+        split && (r_base[layers] .-= diff(atmos.flux_cdry))
 
         # For each level...
         for i in 1:arr_len
@@ -253,14 +300,14 @@ module solve_energy
             # Forward part (1 step)
             x_s[i] = x[i] + fd_s
             ok = ok && _fev!(atmos, x_s, rf1, sol_type, oceans, chem, rainout,
-                                latent, convect, sens_heat, conduct, deep, easy_sf,
+                                latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                 step_ok, code)
 
             # Forward part (2 step)
             if order == 4
                 x_s[i] = x[i] + 2.0*fd_s
                 ok = ok && _fev!(atmos, x_s, rf2, sol_type, oceans, chem, rainout,
-                                    latent, convect, sens_heat, conduct, deep, easy_sf,
+                                    latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                     step_ok, code)
             end
 
@@ -269,14 +316,14 @@ module solve_energy
                 # (1 step)
                 x_s[i] = x[i] - fd_s
                 ok = ok && _fev!(atmos, x_s, rb1, sol_type, oceans, chem, rainout,
-                                    latent, convect, sens_heat, conduct, deep, easy_sf,
+                                    latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                     step_ok, code)
 
                 # (2 step)
                 if order == 4
                     x_s[i] = x[i] - 2.0*fd_s
                     ok = ok && _fev!(atmos, x_s, rb2, sol_type, oceans, chem, rainout,
-                                        latent, convect, sens_heat, conduct, deep, easy_sf,
+                                        latent, convect && !split, sens_heat, conduct, deep, easy_sf,
                                         step_ok, code)
                 end
             end
@@ -295,12 +342,22 @@ module solve_energy
             else
                 if order == 4
                     # 4th order forward difference
-                    @. jacob[:,i] = (-rf2 + 4.0*rf1 - 3.0*resid)/(2.0*fd_s)
+                    @. jacob[:,i] = (-rf2 + 4.0*rf1 - 3.0*r_base)/(2.0*fd_s)
                 else
                     # 2nd order forward difference
-                    @. jacob[:,i] = (rf1 - resid)/fd_s
+                    @. jacob[:,i] = (rf1 - r_base)/fd_s
                 end
             end # end central/forward
+
+            # Add the derivative of the convective flux
+            if split
+                fd_s = x[i] * FD_MOIST_REL + FD_MOIST_ABS
+                dif = map((fd_s, -fd_s)) do dx
+                    x_s[i] = x[i] + dx
+                    _convective_dif!(atmos, x_s, sol_type, easy_sf, step_ok)
+                end
+                jacob[layers,i] .+= (dif[1] .- dif[2]) ./ (2.0*fd_s)
+            end
         end # end levels
 
         return ok
@@ -415,6 +472,8 @@ module solve_energy
     Optional solver arguments:
     - `dx_min::Float64`                 minimum step size [K]
     - `dx_max::Float64`                 maximum step size [K]
+    - `dx_clip::Bool`                   apply `dx_max` to each level on its own? Otherwise scale the whole step
+    - `dx_damp::Float64`                damping of the Newton step [K]. A level whose heat balance depends on no temperature then gets a step of at most `dx_damp` while the largest residual is at most `dx_damp*DAMP_MAX`, and of its residual over `DAMP_MAX` while it is larger (0: none; only method 1)
     - `tmp_pad::Float64`                padding around hard limits on temperature floor & ceiling values
     - `max_steps::Int64`                maximum number of solver steps
     - `max_runtime::Float64`            maximum runtime in wall-clock seconds
@@ -465,6 +524,7 @@ module solve_energy
                             conduct::Bool=true, latent::Bool=true, deep::Bool=true,
                             rainout::Bool=true, oceans::Bool=true,
                             dx_min::Float64=1e-7, dx_max::Float64=400.0,
+                            dx_clip::Bool=false, dx_damp::Float64=0.0,
                             tmp_pad::Float64 = 5.0,
                             max_steps::Int64=400, max_runtime::Float64=900.0,
                             fdc::Bool=true, fdo::Int64=2,
@@ -524,6 +584,18 @@ module solve_energy
             return false
         end
 
+        # Validate finite-difference width, which must be finite and larger than round-off
+        if !(fd_rel >= 0 && fd_abs >= 0 && 1e-12 < fd_rel + fd_abs < Inf)
+            @warn "Invalid finite-difference width ($fd_rel, $fd_abs). Must be larger than 1e-12"
+            return false
+        end
+
+        # Validate damping of the step
+        if !(0 <= dx_damp < Inf) || (dx_damp > 0 && method != 1)
+            @warn "Invalid damping of the step ($dx_damp). Must be positive or zero, with method 1"
+            return false
+        end
+
         # Validate if transparent
         if atmos.transparent
             @warn "Atmosphere is configured to be transparent."
@@ -534,6 +606,12 @@ module solve_energy
         # Validate options for rainout (required for latent heat)
         if latent && !rainout
             @warn "Must enable rainout if also including latent heating"
+            return false
+        end
+
+        # Validate options for moist convection (which must not count latent heat twice)
+        if atmos.mlt_moist && convect && (latent || !rainout)
+            @warn "Moist convection requires rainout, and must not be used with `latent`"
             return false
         end
 
@@ -854,7 +932,8 @@ module solve_energy
                 for i in 3:arr_len-4
                     perturb[i] = (sum(abs, @view r_cur[i-2:i+2]) > perturb_crit) ||
                                     any(@view atmos.mask_l[i-2:i+2]) ||
-                                    any(@view atmos.mask_c[i-2:i+2])
+                                    any(@view atmos.mask_c[i-2:i+2]) ||
+                                    any(@view atmos.mask_stop[i-2:i+2])
                 end
             end
 
@@ -890,10 +969,14 @@ module solve_energy
             rt_prev = atmos.rt_scheme
             force_full = false
 
-            # Check if jacobian is singular
+            # Scratch copy of the Jacobian for the factorisation, with its damping
+            copyto!(b_fac, b)
+            dx_damp > 0 && _damp_diagonal!(b_fac, min(maximum(abs, r_cur)/dx_damp, DAMP_MAX), atmos.nlev_c, sol_type)
+
+            # Check if this matrix is singular
             #    Diagonal elements are usually negative
             #    Off-diagonals are usually positive
-            if _is_singular(b)
+            if _is_singular(b_fac)
                 code[] = CODE_SIN
                 step_ok[] = false
                 break
@@ -906,7 +989,6 @@ module solve_energy
                 # Newton-Raphson step
                 # @debug "        NR step"
                 # x_dif = -b\r_cur
-                copyto!(b_fac, b)       # copy Jacobian to scratch array for factorisation
                 copyto!(btr, r_cur)     # copy residuals to scratch array for factorisation
                 ldiv!(lu!(b_fac), btr)  # LU factorise and solve in-place
                 @. x_dif = -btr         # store the solution
@@ -964,8 +1046,13 @@ module solve_energy
 
             # Max step size
             #    limited by user requirement, without changing direction of dx vector
-            s_clip = min(1.0, dx_max / maximum(abs, x_dif))
-            x_dif *= s_clip
+            #    or level by level, which does change it but keeps small steps elsewhere
+            if dx_clip
+                clamp!(x_dif, -dx_max, dx_max)
+            else
+                s_clip = min(1.0, dx_max / maximum(abs, x_dif))
+                x_dif *= s_clip
+            end
 
             # Extrapolate step if on plateau.
             #    This acts to give the solver a 'nudge' in (hopefully) the right direction.
@@ -1073,9 +1160,11 @@ module solve_energy
 
                 # Cost at x_old, and its directional derivative along x_dif. For a Newton
                 #    step this is the negative of the cost, scaled by s_clip, for any p-norm.
+                #    Damping and `dx_clip` change the direction of the step.
                 ls_c0 = _cost(r_base)
+                ls_d0 = dx_damp > 0 || dx_clip ? norm_slope(r_base, b*x_dif, cost_exponent) : -s_clip*ls_c0
                 push!(c_hist, ls_c0)
-                ls_alpha, ls_cost, _, ls_ok = armijo(_ls_merit, ls_c0, -s_clip * ls_c0;
+                ls_alpha, ls_cost, _, ls_ok = armijo(_ls_merit, ls_c0, ls_d0;
                                                 φ_ref=nonmonotone_ref(c_hist, ls_memory),
                                                 α_min=ls_min_scale, max_iter=ls_max_steps)
 
@@ -1271,6 +1360,10 @@ module solve_energy
         # ----------------------------------------------------------
         # Print info
         # ----------------------------------------------------------
+        if convect && (atmos.num_heavy > 0)
+            @warn "Saturated gas with heavy vapour is less steep than the moist gradient"
+            @warn "    at $(atmos.num_heavy) edges. It is treated as stable."
+        end
         loss = maximum(atmos.flux_tot) - minimum(atmos.flux_tot)
         loss_pct = 100.0*loss/maximum(abs.(atmos.flux_tot))
         if sol_type == 4

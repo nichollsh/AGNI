@@ -567,6 +567,8 @@ function init_atmos(OUT_DIR::String, IO_DIR::String)
                                     flux_int=cfg["planet"]["flux_int"],
                                     surface_material=cfg["planet"]["surface_material"],
                                     mlt_criterion=only(cfg["physics"]["convection_crit"][1]),
+                                    mlt_moist=get(cfg["physics"], "convection_moist", false),
+                                    mlt_kstop=get(cfg["physics"], "convection_kstop", Inf),
                             )
 
     # AGNI struct, allocate
@@ -785,6 +787,9 @@ for (i,p) in enumerate(grid_flat)
                                             oceans=Bool(cfg["physics"]["oceans"]),
                                             dx_max=Float64(cfg["execution"]["dx_max"]),
                                             dx_min=Float64(cfg["execution"]["dx_min"]),
+                                            dx_clip=Bool(get(cfg["execution"], "dx_clip", false)),
+                                            fd_rel=Float64(get(cfg["execution"], "fd_rel", 1e-4)),
+                                            fd_abs=Float64(get(cfg["execution"], "fd_abs", 1e-5)),
                                             ls_method=Int64(cfg["execution"]["linesearch"]),
                                             conv_type=Int64(cfg["execution"]["converge_type"]),
                                             easy_start=easy_start,

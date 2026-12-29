@@ -124,8 +124,12 @@ Parameters that tell the model what to do.
 | `solution_type `  | Solution type (see [Configuring AGNI](@ref) and [Model description](@ref)). |
 | `solver        `  | Solver to use (see [Configuring AGNI](@ref)). |
 | `dx_max        `  | Maximum step size [kelvin] allowed to be taken by the solver during each step. |
+| `dx_clip       `  | Apply `dx_max` to each level on its own, instead of scaling the whole step by its largest value (true/false, optional, default false). Not used by the `levenberg` solver. |
+| `dx_damp       `  | Damping of the Newton step [K] (optional, default 0, only for the `newton` solver). The largest residual divided by `dx_damp`, but at most 0.1 W m$^{-2}$ K$^{-1}$, goes into the diagonal of the Jacobian matrix, with the sign of a level that stores heat while its temperature changes. Take a level whose heat balance depends on no temperature. Without damping, round-off sets its Newton step. With damping, this step is at most `dx_damp` while the largest residual is at most 0.1 W m$^{-2}$ K$^{-1}$ times `dx_damp` (3 W m$^{-2}$ for 30 K). While the largest residual is larger, the step is the residual of this level divided by 0.1 W m$^{-2}$ K$^{-1}$, which can be more than `dx_damp`. `dx_max` and the line search can shorten the step, and the extrapolation on a plateau can enlarge it. The damping falls with the residuals. Values of 10 to 30 K suit columns in which heavy vapour stops convection (`mlt_kstop`). The solver tests only the fluxes, so the temperature of very thin levels at the top can still be on its way to the solution when the solver stops. |
 | `linesearch    `  | Linesearch method to be used (0: None, 1: Golden section, 2: Backtracking, 3: Non-monotone Armijo). |
 | `broyden       `  | Update the Jacobian with Broyden's method between finite-difference evaluations, to reduce the number of radiative transfer calculations (true/false, optional, default false). Intended for use with `linesearch = 3`. |
+| `fd_rel        `  | Relative width of the finite differences for the Jacobian matrix (optional, default 1e-4). |
+| `fd_abs        `  | Absolute width [K] of the finite differences for the Jacobian matrix (optional, default 1e-5). |
 | `easy_start    `  | Initially scale energy fluxes, to help with stability if the model is struggling. |
 | `grey_start    `  | Initially solve with double-grey RT scheme, to help with stability if the model is struggling. |
 | `perturb_all`     | Perturb all rows of Jacobian matrix at each solver iteration? True=stable, False=fast. |
@@ -153,6 +157,8 @@ Parameters that describe how the model should treat the physics.
 | `conduction    `  | Include thermal conductive heat transport (true/false). |
 | `convection    `  | Include vertical heat transport associated with convection (true/false). |
 | `convection_crit` | Criterion for convective stability. Options: (s)chwarzschild, (l)edoux. |
+| `convection_moist` | Include the heat of condensation of the `condensates` in rising parcels (true/false, optional, default false). See [Moist convection](@ref). Requires `rainout=true`, `latent_heat=false`, `demixing=false`, and `convection_crit="s"`. It has no effect without `condensates`. |
+| `convection_kstop` | Mixing coefficient in layers where heavy vapour stops moist convection [m$^2$ s$^{-1}$] (optional): zero, or a value from 1e-8 to 1e8. Zero means that these layers carry no heat by convection or mixing. It is the limit case for tests: some columns then have no balanced solution. If it is not set, or infinite, heavy vapour does not stop convection. See [Convection under heavy vapour](@ref). Requires `convection_moist=true`. |
 | `latent_heat   `  | Include vertical heat transport from condensation and evaporation (true/false). |
 | `rainout       `  | Enable condensation and evaporation of condensables aloft. Required for `latent_heat=true`. |
 | `coldtrap      `  | Enable cold-trapping effect on abundances aloft, so that VMR always decreases with height. |

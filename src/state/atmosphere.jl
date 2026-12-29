@@ -48,6 +48,9 @@ module atmosphere
     const CFG_Kzz_type::Int64           = 2
     const CFG_mlt_asymptotic::Bool      = true
     const CFG_mlt_criterion::Char       = 's'
+    const CFG_mlt_moist::Bool           = false
+    const CFG_mlt_kstop::Float64        = Inf   # convection never stops
+    const KSTOP_RANGE::Tuple{Float64,Float64} = (1e-8, 1e8)  # allowed values above zero [m2 s-1]
     const CFG_tmp_magma::Float64        = 3000.0
     const CFG_skin_d::Float64           = 0.05
     const CFG_skin_k::Float64           = 2.0
@@ -342,13 +345,18 @@ module atmosphere
         # Convection
         mlt_asymptotic::Bool                # INPUT: Mixing length scales asymptotically, but ~0 near ground
         mlt_criterion::Char                 # INPUT: Stability criterion. Options: (s)chwarzschild, (l)edoux
+        mlt_moist::Bool                     # INPUT: Rising parcels release the heat of condensation
+        mlt_kstop::Float64                  # INPUT: Mixing where heavy vapour stops convection [m2 s-1]
+        num_heavy::Int64                    # OUT: Edges which heavy vapour could make unstable, see `convection!`
         Kzz_pbreak::Float64                 # INPUT: Kzz break point pressure [Pa]
         Kzz_kbreak::Float64                 # INPUT: Kzz break point diffusion [m2 s-1]
         Kzz_floor::Float64                  # INPUT: Minimum Kzz value used for filling [m2 s-1]
         Kzz_power::Float64                  # INPUT: Power law index for Kzz scaling above reference point
         Kzz_type::Int64                     # INPUT: Parametrisation of Kzz
         mask_c::Array{Bool,1}               # OUT: Layers transporting convective flux
-        flux_cdry::Array{Float64,1}         # OUT: Dry convective fluxes from MLT
+        mask_stop::Array{Bool,1}            # OUT: Layers where heavy vapour stops convection
+        stop_mem::Vector{Tuple{Vector{Float64},Float64}}    # Last inputs and flux of `moist.stopped_flux` at each edge
+        flux_cdry::Array{Float64,1}         # OUT: Convective fluxes from MLT. Dry, unless `mlt_moist=true`
         Kzz::Array{Float64,1}               # OUT: Eddy diffusion coefficient from MLT
         w_conv::Array{Float64,1}            # OUT: Convective velocities [m s-1]
         λ_conv::Array{Float64,1}            # OUT: Mixing lengths [m s-1]
@@ -689,6 +697,8 @@ module atmosphere
     - `Kzz_type::Int64`                 parametrisation of Kzz. Options: 1 (constant), 2 (MLT wl), 3 (MLT Fc)
     - `mlt_asymptotic::Bool`            mixing length scales asymptotically, but ~0 near ground
     - `mlt_criterion::Char`             MLT stability criterion. Options: (s)chwarzschild, (l)edoux.
+    - `mlt_moist::Bool`                 MLT includes the heat of condensation of all condensates. Needs rainout.
+    - `mlt_kstop::Real`                 mixing coefficient where heavy vapour stops moist convection [m2 s-1]: zero, or 1e-8 to 1e8. Convection never stops if infinite.
     - `tmp_magma::Float64`              mantle temperature [K] for sol_type==2.
     - `skin_d::Float64`                 skin thickness [m].
     - `skin_k::Float64`                 skin thermal conductivity [W m-1 K-1].
@@ -762,6 +772,8 @@ module atmosphere
                     Kzz_type::Int64 =           CFG_Kzz_type,
                     mlt_asymptotic::Bool =      CFG_mlt_asymptotic,
                     mlt_criterion::Char =       CFG_mlt_criterion,
+                    mlt_moist::Bool =           CFG_mlt_moist,
+                    mlt_kstop =                 CFG_mlt_kstop,
 
                     tmp_magma::Float64 =        CFG_tmp_magma,
                     skin_d::Float64 =           CFG_skin_d,
@@ -1039,6 +1051,8 @@ module atmosphere
         atmos.Kzz_type =        Kzz_type
         atmos.mlt_asymptotic =  mlt_asymptotic
         atmos.mlt_criterion =   mlt_criterion
+        atmos.mlt_moist =       mlt_moist
+        atmos.num_heavy =       0
 
         atmos.surf_roughness = surf_roughness
         _check_range("Surface roughness", atmos.surf_roughness; min=SURF_ROUGHNESS_MIN) || return false
@@ -1054,6 +1068,21 @@ module atmosphere
             @error "    Valid options:"
             @error "        's' = Schwarzschild criterion (neglects composition gradients)"
             @error "        'l' = Ledoux criterion (accounts for mean molecular weight gradients)"
+            return false
+        end
+        if atmos.mlt_moist && (atmos.mlt_criterion == 'l' || demixing)
+            @error "Moist convection requires `mlt_criterion='s'` and `demixing=false`"
+            return false
+        end
+        if !(mlt_kstop isa Real) || (mlt_kstop isa Bool) ||
+                !((mlt_kstop in (0, Inf)) || (KSTOP_RANGE[1] <= mlt_kstop <= KSTOP_RANGE[2]))
+            @error "`mlt_kstop` must be zero, within $KSTOP_RANGE m2 s-1, or infinite"
+            @error "    Got: $mlt_kstop"
+            return false
+        end
+        atmos.mlt_kstop = mlt_kstop
+        if isfinite(atmos.mlt_kstop) && !atmos.mlt_moist
+            @error "`mlt_kstop` requires `mlt_moist=true`"
             return false
         end
 
@@ -1427,12 +1456,6 @@ module atmosphere
             end
         end
 
-        # backup mixing ratios from current state
-        for k in keys(atmos.gas_vmr)
-            atmos.gas_ovmr[k] = deepcopy(atmos.gas_vmr[k])
-            atmos.gas_cvmr[k] = deepcopy(atmos.gas_vmr[k])
-        end
-
         # set phase change quantities for each gas
         for g in atmos.gas_names
             # layers at which it is saturated
@@ -1470,6 +1493,12 @@ module atmosphere
             end
         end
 
+        # backup mixing ratios from current state
+        for k in keys(atmos.gas_vmr)
+            atmos.gas_ovmr[k] = deepcopy(atmos.gas_vmr[k])
+            atmos.gas_cvmr[k] = deepcopy(atmos.gas_vmr[k])
+        end
+
         # Load gas thermodynamic data
         @info "Loading thermodynamic data"
         for g in atmos.gas_names
@@ -1483,6 +1512,19 @@ module atmosphere
                 return false
             end
         end
+
+        # Validate condensate names
+        for c in condensates
+            if !(c in atmos.gas_names)
+                @error "Invalid condensate. '$c' is not in gas list"
+                return false
+            end
+        end
+        if !allunique(condensates)
+            @error "Invalid condensates. A gas is listed twice: $condensates"
+            return false
+        end
+        atmos.condense_any = length(condensates) > 0
 
         # store condensates
         forced_dry = Set{String}()
@@ -1498,15 +1540,8 @@ module atmosphere
             @debug "    "*join(forced_dry,", ")
         end
 
-        # Validate condensate names
-        atmos.condense_any = length(condensates) > 0
-        if atmos.condense_any
-            for c in condensates
-                if !(c in atmos.gas_names)
-                    @error "Invalid condensate. '$c' is not in gas list"
-                    return false
-                end
-            end
+        if atmos.mlt_moist && isempty(atmos.condensates)
+            @warn "Moist convection has no effect without condensates"
         end
 
         # Ocean params
@@ -2699,14 +2734,16 @@ module atmosphere
         atmos.flux_sens =         0.0
 
         atmos.mask_l =            falses(atmos.nlev_l)      # Phase change
-        atmos.mask_c =            falses(atmos.nlev_l)      # Dry convection
+        atmos.mask_c =            falses(atmos.nlev_l)      # Convection
+        atmos.mask_stop =         falses(atmos.nlev_l)      # Convection stopped by heavy vapour
+        atmos.stop_mem =          fill((Float64[], 0.0), atmos.nlev_l)
 
         atmos.phs_wrk_df =        zeros(Float64, atmos.nlev_c)  # flux difference
         atmos.phs_wrk_fl =        zeros(Float64, atmos.nlev_l)  # edge fluxes
         atmos.flux_l =            zeros(Float64, atmos.nlev_l)  # Latent heat / phase change
         atmos.flux_cdct =         zeros(Float64, atmos.nlev_l)  # Conduction
 
-        atmos.flux_cdry =         zeros(Float64, atmos.nlev_l)  # Dry convection
+        atmos.flux_cdry =         zeros(Float64, atmos.nlev_l)  # Convection
         atmos.Kzz =               zeros(Float64, atmos.nlev_l)  # eddy diffusion coeff [m2 s-1]
         atmos.w_conv =            zeros(Float64, atmos.nlev_l)  # convective velocity [m s-1]
         atmos.λ_conv =            zeros(Float64, atmos.nlev_l)  # mixing length [m]

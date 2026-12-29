@@ -18,6 +18,7 @@ module AGNI
     include("phys/density.jl"); import .density; export density
     include("phys/phys.jl"); import .phys; export phys
     include("phys/guillot.jl"); import .guillot; export guillot
+    include("phys/moist.jl"); import .moist; export moist
     include("energy/mie.jl"); import .mie; export mie
     include("energy/aerosol_optics.jl"); import .aerosol_optics; export aerosol_optics
     include("energy/spectrum.jl"); import .spectrum; export spectrum
@@ -533,6 +534,13 @@ module AGNI
             axial_period = Float64(cfg["planet"]["axial_period"])
         end
 
+        # moist convection includes the latent heat, so do not count it twice
+        mlt_moist::Bool = get(cfg["physics"], "convection_moist", atmosphere.CFG_mlt_moist)
+        if mlt_moist && incl_convect && (incl_latent || !rainout)
+            @error "Config: `convection_moist` requires `rainout=true` and `latent_heat=false`"
+            return false
+        end
+
         # Create atmosphere structure
         @debug "Instantiate atmosphere"
         atmos::atmosphere.Atmos_t = atmosphere.Atmos_t()
@@ -579,6 +587,8 @@ module AGNI
                                 longitude=longitude, latitude=latitude,
                                 surface_material=surface_mat, albedo_s=albedo_s,
                                 mlt_criterion=only(cfg["physics"]["convection_crit"][1]),
+                                mlt_moist=mlt_moist,
+                                mlt_kstop=get(cfg["physics"], "convection_kstop", atmosphere.CFG_mlt_kstop),
                                 rfm_parfile=rfm_parfile,
                                 κ_grey_lw=κ_grey_lw,
                                 κ_grey_sw=κ_grey_sw
@@ -759,6 +769,10 @@ module AGNI
                 :save_frames    => Bool(plt_ani),
                 :perturb_all    => Bool(cfg["execution"]["perturb_all"]),
                 :broyden        => Bool(get(cfg["execution"], "broyden", false)),
+                :dx_clip        => Bool(get(cfg["execution"], "dx_clip", false)),
+                :dx_damp        => Float64(get(cfg["execution"], "dx_damp", 0.0)),
+                :fd_rel         => Float64(get(cfg["execution"], "fd_rel", 1e-4)),
+                :fd_abs         => Float64(get(cfg["execution"], "fd_abs", 1e-5)),
             )
 
             if is_multicol

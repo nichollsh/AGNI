@@ -8,6 +8,7 @@ module setpt
     import ..consts: SMALLFLOAT
     import ..phys
     import ..species
+    import ..moist: lift_parcel, rain_out
     import ..atmosphere
     import ..chemistry
     import ..guillot
@@ -80,6 +81,7 @@ module setpt
 
     Available commands:
     - `"dry"`: set to dry adiabat from surface
+    - `"moist"`: set to the path of a parcel that rises from the surface, with condensation
     - `"iso"` + value: set isothermal profile at specified temperature
     - `"str"` + value: apply isothermal stratosphere above tropopause
     - `"loglin"` + value: log-linear profile from surface to top temperature
@@ -115,6 +117,10 @@ module setpt
             if str_req == "dry"
                 # dry adiabat from surface
                 succ &= setpt.dry_adiabat!(atmos)
+
+            elseif str_req == "moist"
+                # moist adiabat from surface
+                succ &= setpt.moist_adiabat!(atmos)
 
             elseif str_req == "str"
                 # isothermal stratosphere
@@ -536,6 +542,64 @@ module setpt
         end
 
 
+        return true
+    end
+
+    """
+    **Set T(p) to the path of a rising parcel, with condensation.**
+
+    The parcel starts in the lowest cell, at the temperature of the dry adiabat, with the gas that
+    this cell has before any rain (this resets the mixing ratios of all cells). It follows the
+    dry gradient until a gas condenses, and then the moist gradient (see `moist.lift_parcel`).
+    The profile is nearly neutral to moist convection, so it is a good initial guess for a
+    solver when `mlt_moist=true`. This is the dry adiabat if there are no condensates.
+
+    Arguments:
+    - `atmos::Atmos_t`      atmosphere struct instance to modify.
+
+    Returns:
+    - `Bool`                success status.
+    """
+    function moist_adiabat!(atmos::atmosphere.Atmos_t)::Bool
+        atmos.is_alloc && chemistry.reset_to_chem!(atmos)
+
+        # Sets the lowest cell, and is the result when nothing condenses
+        setpt.dry_adiabat!(atmos) || return false
+        isempty(atmos.condensates) && return true
+
+        # Work variables
+        vaps = [atmos.gas_dat[c] for c in atmos.condensates]
+        dry = [g for g in atmos.gas_names if !(g in atmos.condensates)]
+        x_bot::Vector{Float64} = [atmos.gas_vmr[c][end] for c in atmos.condensates]
+        x_dry_bot::Float64 = sum(atmos.gas_vmr[g][end] for g in dry; init=0.0)
+        pure::Bool = x_dry_bot <= 0.0
+        x_vap = copy(x_bot); c_vap = similar(x_vap)
+        c_mol::Float64 = 0.0; c_dry::Float64 = 0.0; tmp_par::Float64 = 0.0
+
+        for i in range(start=atmos.nlev_c, stop=2, step=-1)
+
+            # Condensing gases in the parcel, which has rained out down to saturation, with
+            #    their molar heat capacities [J mol-1 K-1]
+            x_vap = rain_out(x_bot, [species.get_Psat(v, atmos.tmp[i]) / atmos.p[i] for v in vaps], x_dry_bot)
+            c_vap = [species.get_Cp(v, atmos.tmp[i]) * v.mmw for v in vaps]
+
+            # Molar heat capacity of the parcel. Its other gases have that of the same gases in
+            #    the cell, or in the cell below if this one has none.
+            x_dry = [atmos.gas_vmr[g][i] for g in dry]
+            if sum(x_dry) > 0.0
+                c_dry = sum(x_dry .* [species.get_Cp(atmos.gas_dat[g], atmos.tmp[i]) *
+                                        atmos.gas_dat[g].mmw for g in dry]) / sum(x_dry)
+            end
+            c_mol = pure ? sum(c_vap .* x_vap) / sum(x_vap) :
+                            (1.0 - sum(x_vap)) * c_dry + sum(x_vap .* c_vap)
+
+            tmp_par, _ = lift_parcel(vaps, pure, x_vap, phys.R_gas/c_mol,
+                                        atmos.tmp[i], atmos.p[i], atmos.p[i-1])
+            atmos.tmp[i-1] = max(tmp_par, atmos.tmp_floor)
+        end
+
+        atmosphere.set_tmpl_from_tmp!(atmos)
+        atmos.tmpl[end] = atmos.tmp_surf
         return true
     end
 

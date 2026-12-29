@@ -12,6 +12,7 @@ OUT_DIR  = joinpath(ROOT_DIR, "out/")
 # _calc_jac_res! (now standalone functions), without needing a real SOCRATES
 # solve.
 function _cheap_atmos(; nlev_centre::Int=16,
+                        p_top::Float64=1e-6,
                         tmp_floor::Float64=atmosphere.CFG_tmp_floor,
                         hill_radius::Float64=atmosphere.CFG_hill_radius)
     atmos = atmosphere.Atmos_t()
@@ -20,7 +21,7 @@ function _cheap_atmos(; nlev_centre::Int=16,
                             1000.0, 1.0, 0.0, 60.0,
                             500.0,
                             10.0, 6.37e6,
-                            nlev_centre, 100.0, 1e-6,
+                            nlev_centre, 100.0, p_top,
                             Dict("H2O" => 1.0), "";
                             real_gas=false,
                             thermo_functions=false,
@@ -270,7 +271,17 @@ end
         #    must be non-negative
         for (kw, msg) in (((method=4,),           "Invalid solver method"),
                           ((ls_memory=0,),        "Invalid linesearch memory"),
-                          ((broyden_refresh=-1,), "Invalid Broyden refresh"))
+                          ((broyden_refresh=-1,), "Invalid Broyden refresh"),
+                          ((fd_rel=-1e-6,), "Invalid finite-difference width"),
+                          ((fd_rel=2e-4, fd_abs=-1e-4), "Invalid finite-difference width"),
+                          ((fd_rel=0.0, fd_abs=0.0), "Invalid finite-difference width"),
+                          ((fd_rel=0.0, fd_abs=1e-16), "Invalid finite-difference width"),
+                          ((fd_abs=NaN,), "Invalid finite-difference width"),
+                          ((fd_rel=Inf,), "Invalid finite-difference width"),
+                          ((dx_damp=-30.0,), "Invalid damping of the step"),
+                          ((dx_damp=NaN,), "Invalid damping of the step"),
+                          ((dx_damp=Inf,), "Invalid damping of the step"),
+                          ((dx_damp=30.0, method=3), "Invalid damping of the step"))
             atmos_bad = _cheap_atmos()
             logs, converged = Test.collect_test_logs() do
                 SE.solve_energy!(atmos_bad; sol_type=1, max_steps=2, modplot=0,
@@ -362,8 +373,8 @@ end
     # Shared settings for the tests below: tolerances tight enough that each method
     #    must make real progress from the fixture's isothermal initial state
     solve_kw = (modplot=0, save_frames=false, conv_atol=1e-3, conv_rtol=1e-4, max_steps=100)
-    function _solve(; sol_type::Int64=1, kw...)
-        atmos = _cheap_atmos()
+    function _solve(; sol_type::Int64=1, p_top::Float64=1e-6, kw...)
+        atmos = _cheap_atmos(p_top=p_top)
         logs, ok = Test.collect_test_logs(; min_level=Logging.Info) do
             SE.solve_energy!(atmos; sol_type=sol_type, solve_kw..., kw...)
         end
@@ -443,6 +454,158 @@ end
         ok1s, tmp1s, _, _ = _solve(sol_type=3, ls_method=3, ls_memory=1)
         @test ok3s && ok1s
         @test isapprox(tmp3s, tmp1s; atol=0.1)
+    end
+
+    # The limit on the step scales the whole step, or with `dx_clip` only the levels that
+    #    exceed it. The solution of a dry column must not depend on this choice.
+    @testset "dx_clip_limits_the_step_of_each_level" begin
+
+        # first step from an isothermal column
+        function _step(t0; kw...)
+            atmos = _cheap_atmos()
+            atmos.tmp .= t0
+            atmosphere.set_tmpl_from_tmp!(atmos)
+            SE.solve_energy!(atmos; sol_type=1, solve_kw..., max_steps=1, kw...)
+            return atmos.tmp .- t0
+        end
+
+        # one start is too hot (negative steps), the other is too cold
+        for t0 in (500.0, 200.0)
+            dx  = _step(t0; ls_method=0, dx_max=1e4)
+            lim = 0.7 * maximum(abs, dx)
+            clipped = clamp.(dx, -lim, lim)
+            @test isapprox(_step(t0; ls_method=0, dx_max=lim), dx .* 0.7; atol=1e-6)
+            @test isapprox(_step(t0; ls_method=0, dx_max=lim, dx_clip=true), clipped; atol=1e-6)
+
+            # the linesearch scales the limited step by one factor for all levels
+            fac = _step(t0; ls_method=1, dx_max=lim, dx_clip=true) ./ clipped
+            @test 0.0 < minimum(fac) <= maximum(fac) < 0.999
+            @test isapprox(minimum(fac), maximum(fac); atol=1e-6)
+        end
+
+        for ls in (1, 3)
+            ok_s, tmp_s, _, _ = _solve(sol_type=1, ls_method=ls, dx_max=35.0)
+            ok_c, tmp_c, _, _ = _solve(sol_type=1, ls_method=ls, dx_max=35.0, dx_clip=true)
+            @test ok_s && ok_c
+            @test isapprox(tmp_c, tmp_s; atol=0.1)
+        end
+    end
+
+    # `dx_damp` solves (J + D) dx = -r. D is -h where the residual falls with the temperature of its
+    #    row (each cell, and the surface for a target OLR) and +h where it rises (the surface else).
+    #    h is the largest residual over `dx_damp`, at most `DAMP_MAX`, so it vanishes at the solution.
+    @testset "dx_damp_adds_to_the_diagonal_of_the_newton_matrix" begin
+        for (typ, last) in ((1, -2.0), (2, 2.0), (3, 2.0), (4, -2.0))
+            jac = ones(4, 4)
+            SE._damp_diagonal!(jac, 2.0, typ == 1 ? 4 : 3, typ)
+            @test jac == ones(4, 4) + Diagonal([-2.0, -2.0, -2.0, last])
+        end
+
+        for (typ, signs) in ((1, fill(-1.0, 16)), (3, vcat(fill(-1.0, 16), 1.0)))
+            function _isothermal()
+                atmos = _cheap_atmos()
+                atmos.tmp .= 500.0
+                atmos.tmp_surf = 500.0
+                atmosphere.set_tmpl_from_tmp!(atmos)
+                return atmos
+            end
+            x = _x_for(_isothermal(), typ)    # the solver starts from the same guess
+            function _first(; kw...)
+                atmos = _isothermal()
+                SE.solve_energy!(atmos; sol_type=typ, solve_kw..., ls_method=0, dx_max=1e4, max_steps=1, kw...)
+                return vcat(atmos.tmp, atmos.tmp_surf)[1:length(x)] .- x
+            end
+            jac, r = zeros(length(x), length(x)), zeros(length(x))
+            @test SE._calc_jac_res!(_isothermal(), x, jac, r, true, 2, fill(true, length(x)),
+                                    typ, true, false, true, true, true, true, true, true,
+                                    1.0, 5.0, Ref(true), Ref(SE.CODE_99), 1e-4, 1e-5, false)
+            newton = -(jac \ r)
+            @test _first(dx_damp=0.0) == _first()
+            @test isapprox(_first(), newton; rtol=1e-6)
+            for (dx_damp, h) in ((30.0, SE.DAMP_MAX), (100.0*maximum(abs, r), 0.01))
+                damped = -((jac + h * Diagonal(signs)) \ r)
+                @test isapprox(_first(dx_damp=dx_damp), damped; rtol=1e-6)
+                @test !isapprox(damped, newton; rtol=1e-3)
+            end
+            @test SE.DAMP_MAX == 0.1
+            @test maximum(abs, r)/30.0 > 10.0*SE.DAMP_MAX       # the limit of the damping acts at 30 K
+            # With a fixed ground, a step of 1e-3 K in each level lowers the cost by less than 1e-4 of
+            #    its value. The linesearch takes the slope of this step, so it accepts it at once.
+            typ == 1 || continue
+            nrt = [(atmos = _isothermal(); SE.solve_energy!(atmos; sol_type=typ, solve_kw..., dx_clip=true,
+                        ls_method=ls, dx_max=1e-3, max_steps=1); atmos.num_rt_eval) for ls in (0, 3)]
+            @test nrt[2] == nrt[1] + 2      # 1 trial: thermal light and star light
+        end
+    end
+
+    # No cell of a transparent gas changes its flux with temperature, so its rows are zero and
+    #    the bare matrix is singular. With damping the ground still reaches its heat balance.
+    @testset "dx_damp_solves_a_column_with_a_singular_matrix" begin
+        fluxes = (convect=false, sens_heat=false, conduct=false, latent=false, deep=false)
+        function _transparent(dx_damp; ls_method=0)
+            atmos = _cheap_atmos()
+            atmos.κ_grey_lw = atmos.κ_grey_sw = 0.0
+            atmos.flux_int = 100.0
+            tmp = copy(atmos.tmp)
+            ok = SE.solve_energy!(atmos; sol_type=3, solve_kw..., fluxes..., dx_damp=dx_damp, ls_method=ls_method)
+            return ok, atmos, tmp
+        end
+        @test !_transparent(0.0)[1]
+        for (dx_damp, ls_method) in ((300.0, 0), (30.0, 0), (30.0, 1), (30.0, 3), (nextfloat(0.0), 0))
+            ok, atmos, tmp = _transparent(dx_damp; ls_method=ls_method)
+            @test ok
+            @test isapprox(atmos.flux_n[end], 100.0; atol=0.1)
+            @test isapprox(atmos.tmp, tmp; atol=0.1)
+        end
+
+        # A cell with a residual r moves by |r|/h: by `dx_damp` up to |r| = `dx_damp`*`DAMP_MAX`, and
+        #    above that by |r|/`DAMP_MAX`. The other cells have no residual, so they stay.
+        for (flux, move) in ((1.0, 30.0), (2.9, 30.0), (20.0, 200.0))
+            atmos = _cheap_atmos()
+            atmos.κ_grey_lw = atmos.κ_grey_sw = 0.0
+            @test atmosphere.set_deep_heating!(atmos, atmos.p[8], 0.01, 0.0, flux, "mass", "clamp", "abs")
+            tmp = copy(atmos.tmp)
+            SE.solve_energy!(atmos; sol_type=1, solve_kw..., fluxes..., deep=true, dx_damp=30.0,
+                                ls_method=0, dx_max=1e4, max_steps=1)
+            @test isapprox(abs.(atmos.tmp - tmp), [i == 8 ? move : 0.0 for i in 1:atmos.nlev_c]; atol=1e-6)
+        end
+
+        # Damping lets a weakly emitting ground take 40 K, which lowers the cost by 4e-5 of its value.
+        #    The linesearch takes the slope of the damped step, so it accepts the step at once.
+        nrt = map((0, 3)) do ls
+            atmos = _cheap_atmos()
+            atmos.κ_grey_lw = atmos.κ_grey_sw = 0.0
+            atmos.albedo_s = 1.0 - 1e-5
+            atmos.target_olr = 4.0
+            fill!(atmos.tmp, 99.0)                  # the ground starts 1 K hotter
+            atmosphere.set_tmpl_from_tmp!(atmos)
+            SE.solve_energy!(atmos; sol_type=4, solve_kw..., fluxes..., dx_damp=30.0,
+                                ls_method=ls, dx_max=1e4, max_steps=1)
+            @test isapprox(atmos.tmp_surf, 140.0; atol=0.1)
+            return atmos.num_rt_eval
+        end
+        @test nrt[2] == nrt[1] + 2      # 1 trial: thermal light and star light
+    end
+
+    # The damping falls with the residuals, so a column solved to a small tolerance is the same
+    #    as without it, except for the thinnest level: a residual of 1e-3 W/m2 is 2 K there. A
+    #    level too thin to change any flux keeps the temperature it had.
+    @testset "dx_damp_vanishes_at_the_solution" begin
+        tight = (conv_atol=1e-3, conv_rtol=1e-10, max_steps=100)
+        for sol_type in (1, 3)
+            ok_0, tmp_0, _, _ = _solve(; sol_type=sol_type, tight...)
+            ok_d, tmp_d, _, _ = _solve(; sol_type=sol_type, dx_damp=30.0, tight...)
+            @test ok_0
+            @test ok_d
+            @test isapprox(tmp_d[1], tmp_0[1]; atol=3.0)
+            @test isapprox(tmp_d[2:end], tmp_0[2:end]; atol=0.1)
+
+            tmp_i = _cheap_atmos(p_top=1e-16).tmp    # start column with a top of 1e-11 Pa
+            ok_d, tmp_d, _, _ = _solve(sol_type=sol_type, p_top=1e-16, dx_damp=30.0)
+            @test ok_d
+            @test isapprox(tmp_d[1:2], tmp_i[1:2]; atol=0.1)
+            @test abs(tmp_d[end] - tmp_i[end]) > 100.0
+        end
     end
 
     # Broyden updates replace most finite-difference Jacobians, so the solver must converge
