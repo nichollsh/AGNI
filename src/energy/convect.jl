@@ -242,7 +242,7 @@ module convect
     function _warn_multiple_vapours(atmos::atmosphere.Atmos_t)
         any(atmos.mask_stop) || return nothing
         names = atmos.condensates
-        x_trap = [atmos.gas_cvmr[c][end] for c in names]
+        x_trap = fill(Inf, length(names))       # smallest amount at saturation in the cells below
         edges::Int64 = 0; top::String = ""
         for i in range(start=atmos.nlev_c, step=-1, stop=2)
             x_sat = [get_Psat(atmos.gas_dat[c], atmos.tmp[i]) / atmos.p[i] for c in names]
