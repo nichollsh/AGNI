@@ -7,6 +7,7 @@ module convect
 
     # System libraries
     using Logging
+    using Printf
 
     # Local files
     import ..atmosphere
@@ -18,6 +19,7 @@ module convect
     # Constants
     const CONVECT_MIN_PRESSURE::Float64   = 1e-9      # lowest pressure at which convection is allowed [bar]
     const CONVECT_REAL_GAS::Bool          = false     # use real gas EOS in convection scheme, if RG EOS enabled
+    const VAPOUR_WARN_VMR::Float64        = 0.01      # warn about two saturated vapours from this mole fraction, not for traces
 
     """
     **Calculate convective fluxes using mixing length theory.**
@@ -235,36 +237,38 @@ module convect
         return true
     end # end of mlt
 
-    """
-    Report stopped layers with at least two saturated gases at mole fractions
-    of 0.01 or more. Sample the cell below each stopped edge in the final column.
-    Give the gases and pressure [Pa] at the first such cell from the top.
-    """
+    # Warn if two vapours are saturated in the cell below a stopped edge and both keep a mole fraction of
+    #    `VAPOUR_WARN_VMR` after the rain. The message names the highest such cell. A gas that gets
+    #    saturated on the way up does not count.
     function _warn_multiple_vapours(atmos::atmosphere.Atmos_t)
-        atmos.mlt_moist && isfinite(atmos.mlt_kstop) && length(atmos.condensates) >= 2 || return
-        layers = 0
-        first_cell = ""
-        for i in 2:atmos.nlev_c
-            atmos.mask_stop[i] || continue
-            gases = String[]
-            for g in atmos.condensates
-                x = atmos.gas_cvmr[g][i]
-                x >= 0.01 || continue
-                if get_Psat(atmos.gas_dat[g], atmos.tmp[i]) <= x*atmos.p[i]*(1 + 1e-9)
-                    push!(gases, g)
-                end
-            end
-            length(gases) >= 2 || continue
-            layers += 1
-            if layers == 1
-                first_cell = join(gases, ", ") * " at $(atmos.p[i]) Pa"
+        any(atmos.mask_stop) || return nothing
+        vaps = [atmos.gas_dat[c] for c in atmos.condensates]
+        x_trap = [atmos.gas_cvmr[c][end] for c in atmos.condensates]
+        dry = [g for g in atmos.gas_names if !(g in atmos.condensates)]
+        edges::Int64 = 0; top::String = ""
+        for i in range(start=atmos.nlev_c, step=-1, stop=2)
+            x_vap, x_sat, _ = _vapours!(x_trap, atmos, vaps, dry, i)
+            wet = (x_vap .>= x_sat .* (1 - 1e-9)) .& (x_sat .>= VAPOUR_WARN_VMR)
+            if atmos.mask_stop[i] && (count(wet) >= 2)
+                edges += 1
+                top = @sprintf("%s at %.4e Pa", join(atmos.condensates[wet], ", "), atmos.p[i])
             end
         end
-        if layers > 0
-            label = layers == 1 ? "layer" : "layers"
-            @warn "$layers stopped $label with multiple saturated vapours at mole fractions >= 0.01, first $first_cell"
+        if edges > 0
+            @warn "$edges stopped edge$(edges == 1 ? "" : "s") with two or more saturated vapours above " *
+                    "a mole fraction of $VAPOUR_WARN_VMR, first $top. The convective flux can be inaccurate there."
         end
         return nothing
+    end
+
+    # Vapours in the gas that rises from cell i: mole fractions of `vaps` after the rain and at saturation,
+    #    and the mole fraction of the other gases before the rain. Updates the cold trap `x_trap`.
+    function _vapours!(x_trap::Vector{Float64}, atmos::atmosphere.Atmos_t, vaps::Vector, dry::Vector{String}, i::Int64)
+        x_sat = [get_Psat(v, atmos.tmp[i]) / atmos.p[i] for v in vaps]
+        x_trap .= atmos.coldtrap ? min.(x_trap, x_sat) : x_sat
+        x_old = [atmos.gas_cvmr[c][i] for c in atmos.condensates]
+        x_dry = sum(atmos.gas_cvmr[g][i] for g in dry; init=0.0)
+        return rain_out(x_old, x_trap, x_dry), x_sat, x_dry
     end
 
     # Parcel that rises from cell i: its path as a function of `load` (see `moist.lift_parcel`), its
@@ -272,11 +276,7 @@ module convect
     #    The other gases share the rest as in `chemistry.normalise_vmrs!`, also above saturation.
     function _parcel!(x_trap::Vector{Float64}, atmos::atmosphere.Atmos_t, vaps::Vector,
                         dry::Vector{String}, i::Int64, ∇_dry::Float64)
-        x_sat = [get_Psat(v, atmos.tmp[i]) / atmos.p[i] for v in vaps]
-        x_trap .= atmos.coldtrap ? min.(x_trap, x_sat) : x_sat
-        x_old = [atmos.gas_cvmr[c][i] for c in atmos.condensates]
-        x_dry = sum(atmos.gas_cvmr[g][i] for g in dry; init=0.0)
-        x_vap = rain_out(x_old, x_trap, x_dry)
+        x_vap, _, x_dry = _vapours!(x_trap, atmos, vaps, dry, i)
         pure = x_dry <= 0.0
         rho = isfinite(atmos.mlt_kstop) ? _density(atmos, dry, i) : nothing
         lift(load) = lift_parcel(vaps, pure, x_vap, ∇_dry, atmos.tmp[i], atmos.p[i], atmos.p[i-1];
