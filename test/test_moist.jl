@@ -364,6 +364,12 @@ end
         t_ref = _budget_moles(v, [0.0670777, 0.1840487], 0.028, 0.1, 275.0, 2.49653e6, 2.49653e6*exp(-0.05); load=100.0, n=20000)[1]
         @test isapprox(t, t_ref; atol=0.02) && (0 < calls[] < 110000)
 
+        # Most layers end where rising gas gets lighter: the path needs no trial steps along their top
+        calls = Ref(0); rho_1 = _rho_ideal(water, 0.004848370553248977); counted = (x, t, p) -> (calls[] += 1; rho_1(x, t, p))
+        stop = lift_parcel(water, false, [0.058303540196895376], 0.20801277536280496, 306.33551552675516, 87269.26482290836,
+                            81159.47169715693; rho=counted, load=249.31759976407204)[5]
+        @test (0.0 < stop < 1.0) && (0 < calls[] < 350)
+
         # NH3 stops condensing while the gas follows the top, where the thermal expansion jumps to -2.2
         x = [0.2962732, 0.6561078]; p0 = 1.431121e7; rho_2 = _rho_ideal(v, 0.0273301); load = 100*rho_2(x, 394.8062, p0)
         ends(s1) = lift_parcel(v, false, x, 0.1448119, 394.8062, p0, p0*exp(-s1); rho=rho_2, load=load)
@@ -408,6 +414,15 @@ end
                             p0*exp(-0.0671396745907347); rho=_rho_ideal(so2, 0.03211159549536155), load=20580.491788461695)
                 for e in range(-5e-10, 5e-10; length=41)]
         @test maximum(first, ends) - minimum(first, ends) < 1e-8 && (0.4 < ends[1][5] < 0.6)
+        # Gas leaves the top where δ changes too little per kelvin, and where mixing makes the gas heavier too
+        for (names, x, ∇_dry, t0, p0, p1, mass, load) in (
+                (["NH3"], [0.6701754098994179], 0.16006232142894986, 275.67364918144744, 703502.5611031501, 418955.88941786956, 0.011750483614418095, 812.3853920580666),
+                (["H2O"], [0.4320719117334913], 0.29315518833445575, 280.8895305773991, 2439.510383664489, 1479.7470155732433, 0.015976956215611786, 0.1763387994100863),
+                (["SO2", "CO2"], [0.5690774090167711, 0.38783033188490607], 0.15147538571713565, 318.82429691625873, 1.3081760267846598e6, 539433.8012496611, 0.008212634680399494, 148585.00061491106))
+            v = [species.load_gas(AGNI.paths.get_dir("thermodynamics"), name, true, true) for name in names]
+            t = [lift_parcel(v, false, x, ∇_dry, t0 + e, p0, p1; rho=_rho_ideal(v, mass), load=load)[1] for e in range(-2e-3, 2e-3; length=41)]
+            @test rough(t) < 1e-7
+        end
 
         # Flux [W m-2] and its differences in the steps of the solver, against the flux with the ascent in small steps
         s1 = 0.21976183259744062; p0 = 14894.880474465994; mass = 0.008316590559855095
