@@ -23,7 +23,7 @@ module moist
     const LAYER_δ_OUT::Float64 = 1.0e-5  # thermal expansion at the top of a layer without convection
     const LAYER_δ_LOOK::Float64 = 0.3    # thermal expansion below which thin layers are searched
     const NEUTRAL_DT::Float64  = 0.25    # longest step along the top of a layer without convection [K]
-    const NEUTRAL_HALVINGS::Int64 = 10   # smallest part of this step, as a power of 1/2
+    const NEUTRAL_DT_MIN::Float64 = NEUTRAL_DT / 2^20    # shortest such step [K]
     const FADE_DT_S2::Float64  = 10.0    # range in which S2 loses its effect on δ [K]
 
     """
@@ -296,12 +296,12 @@ module moist
             δ::Float64 = _expansion(path, s, y)
             δ_min = min(δ, δ_min)
             if abs(δ - LAYER_δ_OUT) < LAYER_δ_MIN
-                step = _neutral_step(path, s, y)
-                if !isnothing(step)
-                    s, y, mixed, f_free, δ_free = step
-                    stop += mixed / s1
-                    f += f_free / s1
-                    δ_sum += δ_free
+                s_new, y, mixed, f_rise, δ_rise = _follow_top(path, s, y)
+                stop += mixed / s1
+                f += f_rise / s1
+                δ_sum += δ_rise
+                if s_new > s
+                    s = s_new; δ_min = min(-2*LAYER_δ_MIN, δ_min)
                     continue
                 end
             end
@@ -335,40 +335,57 @@ module moist
     # Do all gases in the parcel condense, if those in `wet` do?
     _all_wet(path::Path_t, wet::Vector{Bool}) = path.pure && all(@. wet || (path.x_vap <= 0.0))
 
-    # Follow the top of a layer without convection, where δ = `LAYER_δ_OUT`, by one step. Returns the
-    #    new s and y, the length in s that is mixed, and what the rest adds to the integrals of the
-    #    flux factor and of δ. Returns nothing where the gas does not stay at the top.
-    function _neutral_step(path::Path_t, s::Float64, y::Float64)
-        for k in 0:NEUTRAL_HALVINGS
-            step = _neutral_step(path, s, y, NEUTRAL_DT * exp(-y) / 2^k)
-            isnothing(step) || return step
+    # Follow the top of a layer without convection, where δ = `LAYER_δ_OUT`, as far as the gas stays
+    #    there. Returns the new s and y, the length in s that is mixed, and what the rest adds to the
+    #    integrals of the flux factor and of δ.
+    function _follow_top(path::Path_t, s::Float64, y::Float64)::NTuple{5,Float64}
+        s_0::Float64 = s; mixed::Float64 = 0.0; f_sum::Float64 = 0.0; dt::Float64 = 0.0
+
+        # Try the shortest step first. It fails at most layers, as rising gas gets lighter above them.
+        #    A gas at saturation that evaporates in the parcel could rain out with mixing: not covered.
+        any(_dryness(path, s, y) .< 1e-9) ||
+            isnothing(_neutral_step(path, s, y, NEUTRAL_DT_MIN*exp(-y))) || (dt = NEUTRAL_DT)
+        while (dt >= NEUTRAL_DT_MIN) && (path.s1 - s > 1e-10)
+            step = _neutral_step(path, s, y, dt*exp(-y))
+            if isnothing(step)
+                dt /= 2
+            else
+                s += step[1]; y -= step[2]; mixed += step[3]; f_sum += step[4]
+                dt = min(2*dt, NEUTRAL_DT)
+                _regroup!(path, s, y)
+            end
         end
-        return nothing
+        # δ is the mean between the end of a layer and that of `_rise`
+        δ::Float64 = (LAYER_δ_OUT - 2*LAYER_δ_MIN) / 2
+        return s, y, mixed, f_sum, (s - s_0 - mixed)*(δ - 1.0)
     end
 
-    # The same for the decrease h of y=ln(T). The gas stays at the top if it gets heavy again where it
-    #    rises, and light again where it is mixed: Equations 2.8 to 2.10 of Dieci & Lopez (2009),
-    #    https://doi.org/10.1137/080724599
+    # One step for the decrease h of y=ln(T), or less at the end of the path. Returns the changes of s
+    #    and y, the length that is mixed, and what the rest adds to the integral of the flux factor.
+    #    Returns nothing if the gas does not stay at the top, or if the step is too long.
     function _neutral_step(path::Path_t, s::Float64, y::Float64, h::Float64)
-        margin(d, h) = _expansion(path, s + d, y - h) - LAYER_δ_OUT
+        margin(ds, h) = _expansion(path, s + ds, y - h) - LAYER_δ_OUT
         ∇_rise, _, ∇_mix = _both_gradients(path, s, y)
 
-        # The way d in s lies between that of gas which is only mixed and of gas which only rises
-        d = min(h/∇_rise, path.s1 - s)
-        margin(h/∇_mix, h) > 0.0 > margin(d, h) || return nothing
-        d = _root(z -> margin(z, h), h/∇_mix, d, 1e-12)
+        # The gas stays at the top if it gets heavy again where it rises (u=1), and light again where it
+        #    is mixed (u=0): Equations 2.8 to 2.10 of Dieci & Lopez (2009),
+        #    https://doi.org/10.1137/080724599. The step ends at the top, between both.
+        h = min(h, ∇_mix*(path.s1 - s))
+        ds_mix = h/∇_mix; ds_rise = min(h/∇_rise, path.s1 - s)
+        way(u) = (ds_mix + u*(ds_rise - ds_mix), h + u*(∇_rise*ds_rise - h))
+        margin(way(0.0)...) > 0.0 > margin(way(1.0)...) || return nothing
+        ds, h = way(_root(u -> margin(way(u)...), 0.0, 1.0, 1e-9))
 
-        # Is the middle of the step also at the top, and does the gas stay there at the end?
-        abs(margin(d/2, h/2)) < LAYER_δ_OUT/2 || return nothing
-        any(_dryness(path, s + d, y - h) .< 1e-9) && return nothing
-        ∇_rise, _, ∇_mix = _both_gradients(path, s + d, y - h)
-        margin(d + h/(100*∇_rise), 1.01*h) < margin(d, h) < margin(d + h/(100*∇_mix), 1.01*h) || return nothing
+        # Is the middle of the step also at the top, and does the gas stay there 1 % beyond the end?
+        abs(margin(ds/2, h/2)) < LAYER_δ_OUT/2 || return nothing
+        any(_dryness(path, s + ds, y - h) .< 1e-9) && return nothing
+        ∇_rise, _, ∇_mix = _both_gradients(path, s + ds, y - h)
+        margin(ds + h/(100*∇_rise), 1.01*h) < margin(ds, h) < margin(ds + h/(100*∇_mix), 1.01*h) || return nothing
 
-        # Both motions together cool the gas by h. δ is the mean between the end of a layer and that of `_rise`.
-        ∇_rise, f, ∇_mix = _both_gradients(path, s + d/2, y - h/2)
-        mixed = (h - ∇_rise*d) / (∇_mix - ∇_rise)
-        δ = (LAYER_δ_OUT - 2*LAYER_δ_MIN) / 2
-        return s + d, y - h, mixed, (d - mixed)*(f - 1.0), (d - mixed)*(δ - 1.0)
+        # Both motions together cool the gas by h. No solution where the gradients jump inside of the step.
+        ∇_rise, f, ∇_mix = _both_gradients(path, s + ds/2, y - h/2)
+        mixed = (h - ∇_rise*ds) / (∇_mix - ∇_rise)
+        return 0.0 <= mixed <= ds ? (ds, h, mixed, (ds - mixed)*(f - 1.0)) : nothing
     end
 
     # Gradient and flux factor of a rising parcel, and the gradient of gas that is only mixed
