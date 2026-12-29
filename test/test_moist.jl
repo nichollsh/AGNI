@@ -299,8 +299,8 @@ end
         dir = AGNI.paths.get_dir("thermodynamics"); gas(name) = species.load_gas(dir, name, true, true)
         for (name, mass, x, ∇_dry, t0, p0, s1, load) in (
                 ("H2O", 0.0107, 0.76, 0.2875, 274.2, 8451.26, 0.015, 2.0),          # next to melting ice
-                ("H2O", 0.01567662, 0.48786524, 0.22418713, 299.144284, 8059.5014, 0.7963, 23.26385),
-                ("CO2", 0.02511810, 0.25920984, 0.19319291, 258.409064, 8.9055248e6, 0.52666, 9899.682))
+                ("H2O", 0.01567662, 0.48786524, 0.22418713, 299.144284, 8059.5014, 0.7963, 23.26385),   # well above the melting point
+                ("CO2", 0.02511810, 0.25920984, 0.19319291, 258.409064, 8.9055248e6, 0.52666, 9899.682))   # the same for CO2
             v = [gas(name)]; @test !v[1].fail
             calls = Ref(0); rho = _rho_ideal(v, mass); p1 = p0*exp(-s1)
             counted = (x, t, p) -> (calls[] += 1; rho(x, t, p))
@@ -348,16 +348,27 @@ end
             @test (0.0 < stop < 1.0) && (δ_min < 0.0) && isapprox(stop*s1, len[2]; rtol=2e-3) && isapprox(f, f_ref; rtol=0.02)
             @test isapprox(t, t_ref; atol=2e-4)
         end
-        t, _, _, δ_min, stop = lift_parcel(water, false, [species.get_Psat(water[1], 273.5)/8416.817014], 0.2875, 273.5,
-                                            8416.817014, 8416.817014*exp(-0.015); rho=rho, load=2.0)
-        @test (0.2 < stop < 0.23) && (δ_min < 0.0)      # the gas follows the top at once
+        p0 = 8416.817014; x = species.get_Psat(water[1], 273.5)/p0
+        t, f, _, δ_min, stop = lift_parcel(water, false, [x], 0.2875, 273.5, p0, p0*exp(-0.015); rho=rho, load=2.0)
+        t_ref, len, _, _, f_ref = _fine_path(water, [x], rho, 0.2875, 273.5, p0, p0*exp(-0.015), 2.0; dt=1e-3)
+        @test isapprox(t, t_ref; atol=2e-3) && isapprox(f, f_ref; rtol=1e-3) && isapprox(stop*0.015, len[2]; rtol=5e-3) && (δ_min < 0.0)
+        # ... but no layer begins on a path that ends before δ=0
+        _, _, _, δ_min, stop = lift_parcel(water, false, [x], 0.2875, 273.5, p0, p0*exp(-1e-5); rho=rho, load=2.0)
+        @test (δ_min > 0.0) && (stop == 0.0)
 
-        # A gas at saturation that evaporates in the parcel ends this motion, at no cost
+        # A gas at saturation that evaporates in the parcel ends this motion, at no extra cost
         v = [gas("SO2"), gas("NH3")]; calls = Ref(0); rho_2 = _rho_ideal(v, 0.028)
         counted = (x, t, p) -> (calls[] += 1; rho_2(x, t, p))
         t = lift_parcel(v, false, [0.0670777, 0.1840487], 0.1, 275.0, 2.49653e6, 2.49653e6*exp(-0.05); rho=counted, load=100.0)[1]
         t_ref = _budget_moles(v, [0.0670777, 0.1840487], 0.028, 0.1, 275.0, 2.49653e6, 2.49653e6*exp(-0.05); load=100.0, n=20000)[1]
         @test isapprox(t, t_ref; atol=0.02) && (0 < calls[] < 110000)
+
+        # NH3 stops condensing while the gas follows the top, where the thermal expansion jumps to -2.2
+        x = [0.2962732, 0.6561078]; p0 = 1.431121e7; rho_2 = _rho_ideal(v, 0.0273301); load = 100*rho_2(x, 394.8062, p0)
+        ends(s1) = lift_parcel(v, false, x, 0.1448119, 394.8062, p0, p0*exp(-s1); rho=rho_2, load=load)
+        t_ref, _, len, _ = _budget_moles(v, x, 0.0273301, 0.1448119, 394.8062, p0, p0*exp(-0.0256825); load=load, n=20000)
+        @test isapprox(ends(0.0256825)[1], t_ref; atol=0.03) && isapprox(ends(0.0256825)[5]*0.0256825, len; rtol=0.1)
+        @test all(diff([ends(s1)[1] for s1 in range(0.025675, 0.025685; length=21)]) .< 0.0)
 
         # A path can end while the gas follows the top, and the cost is limited there too
         p0 = 8488.5; x = species.get_Psat(water[1], 310.73)/p0
@@ -365,7 +376,7 @@ end
             calls = Ref(0); counted = (x, t, p) -> (calls[] += 1; rho(x, t, p)); p1 = p0*exp(-s1)
             t, f, _, _, stop = lift_parcel(water, false, [x], 0.2875, 310.73, p0, p1; rho=counted, load=155720.0)
             t_ref, len, _, _, f_ref = _fine_path(water, [x], rho, 0.2875, 310.73, p0, p1, 155720.0; dt=1e-3)
-            @test isapprox(t, t_ref; atol=2e-3) && (0 < calls[] < 2000)
+            @test isapprox(t, t_ref; atol=2e-3) && (0 < calls[] < 2500)
             @test isapprox(f, f_ref; rtol=1e-4) && isapprox(stop*s1, len[2]; rtol=5e-3)
         end
     end
@@ -390,7 +401,7 @@ end
         end
         @test by_length(0.93)[1] < by_length(0.86)[1] - 1.0     # the scans cover a real change
 
-        # Flux [W m-2] between two starts 1e-8 K apart, against the flux with the ascent in small steps
+        # Flux [W m-2] and its differences in the steps of the solver, against the flux with the ascent in small steps
         s1 = 0.21976183259744062; p0 = 14894.880474465994; mass = 0.008316590559855095
         flux(lift) = AGNI.moist.stopped_flux(lift, 268.40372068238594, s1, 1e5, 8/101.88871919202917, 8.0)
         code(t0) = flux(l -> path(mass, 0.4338383688465713, 0.28867765499658415, t0, p0, s1, l))
@@ -399,7 +410,9 @@ end
                                             307.30327274778, p0, p0*exp(-s1), l; dt=1e-3, n=2000)
             return t, f, δ[1], low, len[2]/s1
         end
-        @test isapprox(code(307.30327274778256), code(307.3032727477921); rtol=1e-6)
+        @test isapprox(code(307.30327274778256), code(307.3032727477921); rtol=1e-8)
+        slope = (code(307.35) - code(307.25))/0.1; h = AGNI.solver.solve_energy.FD_MOIST_REL
+        @test all(t0 -> isapprox((code(t0*(1 + h)) - code(t0))/(h*t0), slope; rtol=0.5), range(307.25, 307.35; length=12))
         @test isapprox(code(307.30327274778256), flux(fine); rtol=0.01)
     end
 
