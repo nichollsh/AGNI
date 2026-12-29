@@ -293,34 +293,51 @@ end
 @testset "moist" begin
 
     # AGNI warns where two vapours are saturated below a stopped edge, and both keep a mole fraction of
-    #    0.01 or more after the rain. Each column: amounts before the rain, temperature [K], pressure [bar]
+    #    0.01 or more after the rain. Each column: amounts before the rain, condensates, temperature [K]
+    #    and pressure [bar] of the lowest cell, and the gases in the message
     @testset "stopped_edges_with_two_saturated_vapours" begin
         diagnose = energy.convect._warn_multiple_vapours
-        for (mix, names, tmp, p, warns) in (
-                (Dict("CO2"=>0.3, "H2S"=>0.05, "H2"=>0.65), ["CO2", "H2S"], 180.0, 8.0, true),
-                (Dict("CO2"=>0.3, "H2S"=>0.009, "H2"=>0.691), ["CO2", "H2S"], 180.0, 10.26, true),  # rain of CO2 enriches H2S
-                (Dict("H2O"=>0.02, "NH3"=>0.1, "H2"=>0.88), ["H2O", "NH3"], 230.0, 10.0, false),    # a trace of H2O is left
-                (Dict("CO2"=>0.3, "H2S"=>0.001, "H2"=>0.699), ["CO2", "H2S"], 180.0, 8.0, false))   # H2S stays below saturation
+        for (mix, names, tmp, p, gases) in (
+                (Dict("CO2"=>0.3, "H2S"=>0.05, "H2"=>0.65), ["CO2", "H2S"], 180.0, 8.0, "CO2, H2S"),
+                (Dict("CO2"=>0.3, "H2S"=>0.009, "H2"=>0.691), ["CO2", "H2S"], 180.0, 10.26, "CO2, H2S"),    # rain of CO2 enriches H2S
+                (Dict("SO2"=>0.8, "CO2"=>0.021, "H2S"=>0.0021, "H2"=>0.1769), ["SO2", "CO2", "H2S"], 181.0, 12.0, "CO2, H2S"),  # SO2 first enriches CO2
+                (Dict("H2O"=>0.02, "NH3"=>0.1, "H2"=>0.88), ["H2O", "NH3"], 230.0, 10.0, ""),       # a trace of H2O is left
+                (Dict("CO2"=>0.3, "H2S"=>0.001, "H2"=>0.699), ["CO2", "H2S"], 180.0, 8.0, ""))      # H2S stays below saturation
             a = _moist_column(mix, tmp, p; nlev=20, p_top=p/4, mlt_kstop=0.03, condensates=names)
             _simple_curves!(a.gas_dat)
             a.tmp .= tmp .* (a.p ./ a.p[end]) .^ 0.3
             atmosphere.set_tmpl_from_tmp!(a); atmosphere.calc_layer_props!(a)
-            chemistry.calc_composition!(a, false, false, true)
             @test energy.convection!(a) && any(a.mask_stop)
-            edges = [i for i in findall(a.mask_stop) if all(names) do g
-                x = species.get_Psat(a.gas_dat[g], a.tmp[i])/a.p[i]
-                x >= 0.01 && a.gas_vmr[g][i] >= x*(1 - 1e-6)
-            end]
-            @test isempty(edges) != warns
+
+            # Amounts from the balance x_H2 + sum(min(x_sat, r x_H2)) = 1, with r = x/x_H2 before the rain
+            edges = filter(findall(a.mask_stop)) do i
+                x_sat = [species.get_Psat(a.gas_dat[g], a.tmp[i])/a.p[i] for g in names]
+                r = [mix[g]/mix["H2"] for g in names]
+                lo, hi = 0.0, 1.0
+                for _ in 1:60
+                    mid = (lo + hi)/2
+                    mid + sum(min.(x_sat, r .* mid)) < 1.0 ? (lo = mid) : (hi = mid)
+                end
+                count((r .* lo .>= x_sat) .& (x_sat .>= 0.01)) >= 2
+            end
+            @test isempty(edges) == isempty(gases)
             mask, flux = copy(a.mask_stop), copy(a.flux_cdry)
             logs, _ = Test.collect_test_logs(() -> diagnose(a))
-            @test length(logs) == warns
+            @test length(logs) == !isempty(gases)
             @test a.mask_stop == mask && isequal(a.flux_cdry, flux)
-            warns || continue
+            isempty(logs) && continue
             text = logs[1].message
-            @test startswith(text, "$(length(edges)) stopped edge") && occursin(join(names, ", "), text)
+            @test startswith(text, "$(length(edges)) stopped edge") && occursin("highest $gases in", text)
             @test isapprox(parse(Float64, match(r"at (\S+) Pa", text)[1]), a.p[edges[1]]; rtol=1e-3)
         end
+
+        # Without another gas, the vapours share the whole pressure: 26 % H2S, although Psat/p is 0.007
+        a = _moist_column(Dict("CO2"=>0.5, "H2S"=>0.5), 195.0, 50.0; nlev=20, p_top=25.0, mlt_kstop=0.03, condensates=["CO2", "H2S"])
+        _simple_curves!(a.gas_dat)
+        a.tmp .= 195.0
+        a.mask_stop[end-1] = true
+        @test species.get_Psat(a.gas_dat["H2S"], 195.0)/a.p[end] < 0.01
+        @test_logs (:warn, r"^1 stopped edge .* CO2, H2S in") diagnose(a)
 
         # Above a cold layer both vapours are far from saturation, unless the cold trap is off
         a = _moist_column(Dict("CO2"=>0.3, "H2S"=>0.05, "H2"=>0.65), 180.0, 8.0; nlev=20, p_top=2.0,
