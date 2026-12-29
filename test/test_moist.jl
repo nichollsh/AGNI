@@ -348,6 +348,9 @@ end
             @test (0.0 < stop < 1.0) && (δ_min < 0.0) && isapprox(stop*s1, len[2]; rtol=2e-3) && isapprox(f, f_ref; rtol=0.02)
             @test isapprox(t, t_ref; atol=2e-4)
         end
+        t, _, _, δ_min, stop = lift_parcel(water, false, [species.get_Psat(water[1], 273.5)/8416.817014], 0.2875, 273.5,
+                                            8416.817014, 8416.817014*exp(-0.015); rho=rho, load=2.0)
+        @test (0.2 < stop < 0.23) && (δ_min < 0.0)      # the gas follows the top at once
 
         # A gas at saturation that evaporates in the parcel ends this motion, at no cost
         v = [gas("SO2"), gas("NH3")]; calls = Ref(0); rho_2 = _rho_ideal(v, 0.028)
