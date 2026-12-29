@@ -292,43 +292,64 @@ end
 
 @testset "moist" begin
 
-    # Two stopped layers give one warning per column. A trace of a second gas
-    #    does not count, even if its partial pressure exceeds saturation.
-    @testset "stopped_layers_with_two_saturated_vapours" begin
-        mix = Dict("H2O"=>0.2, "NH3"=>0.01, "H2"=>0.79)
-        a = _moist_column(mix, 480.0, 50.0; nlev=30, p_top=0.5,
-                          mlt_kstop=0.03, condensates=["H2O", "NH3"])
-        _simple_curves!(a.gas_dat)
-        levels = (a.nlev_c-2):(a.nlev_c-1)
-        a.tmp .= 180.0
-        a.gas_cvmr["NH3"] .= 0.01
-        a.mask_stop[levels] .= true
-        @test all(species.get_Psat(a.gas_dat[g], a.tmp[i]) < a.p[i]*a.gas_cvmr[g][i]
-                  for g in a.condensates for i in levels)
-        mask, flux = copy(a.mask_stop), copy(a.flux_cdry)
-        @test isdefined(energy.convect, :_warn_multiple_vapours)
-        if isdefined(energy.convect, :_warn_multiple_vapours)
-            diagnose = energy.convect._warn_multiple_vapours
-            for _ in 1:2
-                @test_logs (:warn, r"2 stopped layers.*H2O, NH3.* Pa") diagnose(a)
-            end
+    # AGNI warns where two vapours are saturated below a stopped edge, and both keep a mole fraction of
+    #    0.01 or more after the rain. Each column: amounts before the rain, temperature [K], pressure [bar]
+    @testset "stopped_edges_with_two_saturated_vapours" begin
+        diagnose = energy.convect._warn_multiple_vapours
+        for (mix, names, tmp, p, warns) in (
+                (Dict("CO2"=>0.3, "H2S"=>0.05, "H2"=>0.65), ["CO2", "H2S"], 180.0, 8.0, true),
+                (Dict("CO2"=>0.3, "H2S"=>0.009, "H2"=>0.691), ["CO2", "H2S"], 180.0, 10.26, true),  # rain of CO2 enriches H2S
+                (Dict("H2O"=>0.02, "NH3"=>0.1, "H2"=>0.88), ["H2O", "NH3"], 230.0, 10.0, false),    # a trace of H2O is left
+                (Dict("CO2"=>0.3, "H2S"=>0.001, "H2"=>0.699), ["CO2", "H2S"], 180.0, 8.0, false))   # H2S stays below saturation
+            a = _moist_column(mix, tmp, p; nlev=20, p_top=p/4, mlt_kstop=0.03, condensates=names)
+            _simple_curves!(a.gas_dat)
+            a.tmp .= tmp .* (a.p ./ a.p[end]) .^ 0.3
+            atmosphere.set_tmpl_from_tmp!(a); atmosphere.calc_layer_props!(a)
+            chemistry.calc_composition!(a, false, false, true)
+            @test energy.convection!(a) && any(a.mask_stop)
+            edges = [i for i in findall(a.mask_stop) if all(names) do g
+                x = species.get_Psat(a.gas_dat[g], a.tmp[i])/a.p[i]
+                x >= 0.01 && a.gas_vmr[g][i] >= x*(1 - 1e-6)
+            end]
+            @test isempty(edges) != warns
+            mask, flux = copy(a.mask_stop), copy(a.flux_cdry)
+            logs, _ = Test.collect_test_logs(() -> diagnose(a))
+            @test length(logs) == warns
             @test a.mask_stop == mask && isequal(a.flux_cdry, flux)
-            a.gas_cvmr["NH3"] .= prevfloat(0.01)
-            @test_logs diagnose(a)
-            a.gas_cvmr["NH3"] .= 0.01
-            a.tmp[levels] .= 300.0
-            @test all(species.get_Psat(a.gas_dat["NH3"], a.tmp[i]) > a.p[i]*0.01 for i in levels)
-            @test_logs diagnose(a)
-            a.tmp .= 180.0
-            a.mask_stop .= false
-            @test_logs diagnose(a)
-            a.mask_stop .= mask
-            a.mlt_kstop = Inf
-            @test_logs diagnose(a)
-            a.mlt_kstop = 0.0
-            @test_logs (:warn, r"2 stopped layers") diagnose(a)
-            a.mlt_moist = false
-            @test_logs diagnose(a)
+            warns || continue
+            text = logs[1].message
+            @test startswith(text, "$(length(edges)) stopped edge") && occursin(join(names, ", "), text)
+            @test isapprox(parse(Float64, match(r"at (\S+) Pa", text)[1]), a.p[edges[1]]; rtol=1e-3)
+        end
+
+        # Above a cold layer both vapours are far from saturation, unless the cold trap is off
+        a = _moist_column(Dict("CO2"=>0.3, "H2S"=>0.05, "H2"=>0.65), 180.0, 8.0; nlev=20, p_top=2.0,
+                            mlt_kstop=0.03, condensates=["CO2", "H2S"])
+        _simple_curves!(a.gas_dat)
+        a.tmp .= 180.0; a.tmp[end] = 150.0
+        a.mask_stop[a.nlev_c-1] = true
+        @test_logs diagnose(a)
+        a.coldtrap = false
+        @test_logs (:warn, r"^1 stopped edge ") diagnose(a)
+    end
+
+    # The solver gives this warning once, and only for a solve with convection
+    @testset "solver_warns_once_about_two_saturated_vapours" begin
+        for convect in (true, false)
+            a = _moist_column(Dict("H2O"=>0.32, "NH3"=>0.16, "H2"=>0.52), 410.0, 50.0; nlev=30, p_top=1.0, s0=0.0,
+                                mlt_kstop=0.0, condensates=["H2O", "NH3"], κ_grey_lw=1e-2, κ_grey_sw=1e-7)
+            _simple_curves!(a.gas_dat)
+            h2o, nh3 = a.gas_dat["H2O"], a.gas_dat["NH3"]     # both saturate at the same height
+            nh3.sat_I = species._interpolator((h2o.sat_T,), h2o.sat_P .- log10(2.0))
+            nh3.lat_I = species._interpolator((h2o.sat_T,), fill(4.8e4/nh3.mmw, length(h2o.sat_T)))
+            a.tmp .= 410.0 .* (a.p ./ a.p[end]) .^ 0.3
+            atmosphere.set_tmpl_from_tmp!(a)
+            logs, _ = Test.collect_test_logs() do
+                solver.solve_energy!(a; sol_type=1, convect=convect, latent=false, rainout=true, conduct=false,
+                                        deep=false, oceans=false, modplot=0, save_frames=false, max_steps=3, dx_max=0.1)
+            end
+            @test count(l -> occursin("saturated vapours", string(l.message)), logs) == convect
+            @test !convect || any(a.mask_stop)
         end
     end
 
