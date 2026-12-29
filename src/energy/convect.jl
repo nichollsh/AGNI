@@ -242,7 +242,7 @@ module convect
     function _warn_multiple_vapours(atmos::atmosphere.Atmos_t)
         any(atmos.mask_stop) || return nothing
         names = atmos.condensates
-        x_trap = fill(Inf, length(names))       # smallest amount at saturation in the cells below
+        x_trap = [atmos.gas_cvmr[c][end] for c in names]
         edges::Int64 = 0; top::String = ""
         for i in range(start=atmos.nlev_c, step=-1, stop=2)
             x_sat = [get_Psat(atmos.gas_dat[c], atmos.tmp[i]) / atmos.p[i] for c in names]
@@ -251,13 +251,17 @@ module convect
 
             x_old = [atmos.gas_cvmr[c][i] for c in names]
             x_dry = sum(atmos.gas_cvmr[g][i] for g in atmos.gas_names if !(g in names); init=0.0)
-            x_vap = rain_out(x_old, x_trap, x_dry)
-            for _ in names      # the rain of one gas can bring the next one to saturation
-                x_old[x_vap .> x_trap] .= Inf
-                x_vap = rain_out(x_old, x_trap, x_dry)
+            x_vap = rain_out(x_old, x_trap, x_dry)              # as in `_parcel!`
+            x_dry = x_dry > 0.0 ? 1.0 - sum(x_vap) : 0.0
+
+            # The rain of one gas can bring the next one to saturation
+            x_old .= x_vap
+            for _ in names
+                x_old[x_vap .>= x_sat .* (1 - 1e-9)] .= Inf     # stays at saturation
+                x_vap = rain_out(x_old, x_sat, x_dry)
             end
-            total = x_dry > 0.0 ? 1.0 : sum(x_vap)      # without other gases, the vapours share the pressure
-            wet = (x_vap .>= x_sat .* (1 - 1e-9)) .& (x_vap .>= VAPOUR_WARN_VMR * total)
+            total = x_dry > 0.0 ? 1.0 : sum(x_vap)              # vapours alone share the pressure
+            wet = isinf.(x_old) .& (x_vap .>= VAPOUR_WARN_VMR * total)
             if count(wet) >= 2
                 edges += 1
                 top = @sprintf("%s in the cell at %.4e Pa", join(names[wet], ", "), atmos.p[i])
