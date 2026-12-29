@@ -214,22 +214,25 @@ function _budget_layer(gases::Dict, ∇_dry::Float64, t0::Float64, p0::Float64, 
     end
 end
 
-# Saturated parcel in small steps of ln(p), with the flux `load`*K*g where warm gas is denser. This
-#    returns T at p1, and for the parts with and without convection: the length, the mean expansion.
+# Saturated parcel in small steps of ln(p), of at most `dt` in temperature, with the flux `load`*K*g
+#    where warm gas is denser. This returns T at p1, for the parts with and without convection the
+#    length and the mean expansion, the smallest expansion, and the mean flux factor (1 without convection).
 function _fine_path(vaps::Vector, x0::Vector, rho, ∇_dry::Float64, t0::Float64, p0::Float64,
-                        p1::Float64, load::Float64; n::Int=4000)
-    y = log(t0); h = log(p0/p1)/n; len = [0.0, 0.0]; δ_sum = [0.0, 0.0]; δ_min = 1.0
-    function slope(y, s)
+                        p1::Float64, load::Float64; n::Int=4000, dt::Float64=Inf)
+    y = log(t0); s = 0.0; s1 = log(p0/p1); len = [0.0, 0.0]; δ_sum = [0.0, 0.0]; δ_min = 1.0; f_sum = 0.0
+    function slope(y, s, heavy=nothing)         # `heavy`: does the step begin where warm gas is denser?
         ∇, f, wet = AGNI.moist.saturated_gradient(vaps, false, ∇_dry, exp(y), p0*exp(-s))
         δ = AGNI.moist.expansion(vaps, wet, x0, rho, exp(y), p0*exp(-s))
         x = [species.get_Psat(v, exp(y))/(p0*exp(-s)) for v in vaps]
-        return ∇ + (δ < 0.0)*load*∇_dry/(f*rho(x, exp(y), p0*exp(-s))), δ
+        return ∇ + something(heavy, δ < 0.0)*load*∇_dry/(f*rho(x, exp(y), p0*exp(-s))), δ, f
     end
-    for i in 1:n
-        ∇, δ = slope(y - slope(y, (i-1)*h)[1]*h/2, (i-0.5)*h)
-        y -= ∇*h; j = δ < 0.0 ? 2 : 1; len[j] += h; δ_sum[j] += δ*h; δ_min = min(δ, δ_min)
+    while s1 - s > 1e-9*s1
+        ∇, δ, _ = slope(y, s); h = min(s1/n, dt/(exp(y)*∇), s1 - s); j = δ < 0.0 ? 2 : 1
+        ∇, δ, f = slope(y - ∇*h/2, s + h/2, j == 2)
+        y -= ∇*h; s += h; len[j] += h; δ_sum[j] += δ*h; δ_min = min(δ, δ_min)
+        f_sum += (j == 1)*(f - 1.0)*h
     end
-    return exp(y), len, δ_sum ./ max.(len, 1e-99), δ_min
+    return exp(y), len, δ_sum ./ max.(len, 1e-99), δ_min, 1.0 + f_sum/s1
 end
 
 # Parcel in small steps, from its moles and its energy (heat capacity R/∇_dry per mole). No vapour can
@@ -289,25 +292,59 @@ end
 
 @testset "moist" begin
 
-    # Water in a light dry gas crosses the ice point. The density cost bounds repeated
-    # returns to the same neutral layer. The reference follows each return separately.
-    @testset "water_crosses_the_neutral_layer_in_bounded_work" begin
-        water = species.load_gas(AGNI.paths.get_dir("thermodynamics"), "H2O", true, true)
-        @test !water.fail
-        # The dry molar masses [kg mol-1] put the neutral point outside and inside the bend.
-        for (mass, expected, factor, part) in ((0.0105, 258.71913, 9.65303, 1.036995e-5),
-                                               (0.0107, 259.65247, 10.24216, 1.040840e-5))
-            calls = Ref(0)
-            density = _rho_ideal([water], mass)
-            rho = (x, t, p) -> (calls[] += 1; density(x, t, p))
-            t, f, δ, low, stop = lift_parcel([water], false, [0.76], 0.2875, 310.73,
-                                         8488.5, 4126.0; rho=rho, load=155720.0)
-            @test isapprox(t, expected; atol=0.01)
-            @test isapprox(f, factor; rtol=0.001)
-            @test isapprox(stop, part; rtol=0.001)
-            @test low < -4.0 < 0.0 < δ < 1.0
-            @test 0 < calls[] < 15000
+    # Gas at the top of a layer without convection can get heavy again where it rises, and light again
+    #    where it is mixed. It then follows the top of the layer. The reference changes between both
+    #    motions in steps of 1 mK. Each state: gas, dry molar mass [kg mol-1], and the path.
+    @testset "parcel_follows_the_top_of_a_layer" begin
+        dir = AGNI.paths.get_dir("thermodynamics"); gas(name) = species.load_gas(dir, name, true, true)
+        for (name, mass, x, ∇_dry, t0, p0, s1, load) in (
+                ("H2O", 0.0107, 0.76, 0.2875, 274.2, 8451.26, 0.015, 2.0),          # next to melting ice
+                ("H2O", 0.01567662, 0.48786524, 0.22418713, 299.144284, 8059.5014, 0.7963, 23.26385),
+                ("CO2", 0.02511810, 0.25920984, 0.19319291, 258.409064, 8.9055248e6, 0.52666, 9899.682))
+            v = [gas(name)]; @test !v[1].fail
+            calls = Ref(0); rho = _rho_ideal(v, mass); p1 = p0*exp(-s1)
+            counted = (x, t, p) -> (calls[] += 1; rho(x, t, p))
+            t, f, δ, δ_min, stop = lift_parcel(v, false, [x], ∇_dry, t0, p0, p1; rho=counted, load=load)
+            t_ref, len, δ_ref, low, f_ref = _fine_path(v, [x], rho, ∇_dry, t0, p0, p1, load; dt=1e-3)
+            @test isapprox(t, t_ref; atol=2e-3) && isapprox(f, f_ref; rtol=5e-4)
+            @test isapprox(stop*s1, len[2]; rtol=2e-3) && isapprox(δ_min, low; rtol=0.02)
+            @test isapprox(δ, δ_ref[1]; atol=5e-5) && (δ > 0.0)
+            @test 0 < calls[] < 6000            # the two motions one by one need 80,000 to 140,000
+            # without mixing the parcel is warmer by much more than the tolerance
+            @test lift_parcel(v, false, [x], ∇_dry, t0, p0, p1; rho=rho, load=0.0)[1] > t_ref + 0.02
         end
+
+        # H2S begins to condense on the way along the top of a layer of CO2
+        v = [gas("CO2"), gas("H2S")]; x = [0.53619544, 0.11544308]; mass = 0.0350893; p0 = 2.00601018e6; p1 = p0*exp(-0.0785)
+        t, f, _, _, stop = lift_parcel(v, false, x, 0.18472653, 235.02422, p0, p1; rho=_rho_ideal(v, mass), load=2938.3954)
+        t_ref, r_ref, len, _ = _budget_moles(v, x, mass, 0.18472653, 235.02422, p0, p1; load=2938.3954, n=40000)
+        @test isapprox(t, t_ref; atol=0.01) && isapprox(stop*0.0785, len; rtol=5e-3)
+        @test (r_ref[2] < 0.997*0.11544308) && isapprox(f, 14.155; rtol=1e-3)       # 12.26 if H2S joins too late
+
+        # A path can end inside of such a range, and the cost is limited there too
+        water = [gas("H2O")]; rho = _rho_ideal(water, 0.0107)
+        for s1 in (0.0055, 0.0057, 0.0058, 0.01)
+            calls = Ref(0); counted = (x, t, p) -> (calls[] += 1; rho(x, t, p))
+            t = lift_parcel(water, false, [0.76], 0.2875, 310.73, 8488.5, 8488.5*exp(-s1); rho=counted, load=155720.0)[1]
+            t_ref = _fine_path(water, [0.76], rho, 0.2875, 310.73, 8488.5, 8488.5*exp(-s1), 155720.0; dt=1e-3)[1]
+            @test isapprox(t, t_ref; atol=2e-3) && (0 < calls[] < 4000)
+        end
+    end
+
+    # The solver differentiates the flux, so the end of a path must not jump where its start changes.
+    #    The steps along the top of a layer have no fixed place, and the layer ends inside of a step.
+    @testset "end_of_a_path_along_a_layer_is_smooth" begin
+        water = [species.load_gas(AGNI.paths.get_dir("thermodynamics"), "H2O", true, true)]
+        rough(z) = maximum(abs, diff(diff(z)))
+        lift(mass, x, ∇_dry, t0, p0, s1, load) = lift_parcel(water, false, [x], ∇_dry, t0, p0, p0*exp(-s1);
+                                                            rho=_rho_ideal(water, mass), load=load)[1]
+        by_start(t0) = lift(0.01123679, 0.14189687, 0.18057729, t0, 11049.96, 1.165, 1.67955e6)
+        by_length(s1) = lift(0.01123679, 0.14189687, 0.18057729, 286.80254, 11049.96, s1, 1.67955e6)
+        melting(t0) = lift(0.0107, 0.76, 0.2875, t0, 8488.5, 0.7214, 155720.0)
+        @test rough(by_start.(range(286.9, 287.5; length=41))) < 3e-4
+        @test rough(by_length.(range(0.86, 0.93; length=41))) < 3e-4
+        @test rough(melting.(range(310.95, 311.05; length=41))) < 3e-4
+        @test by_length(0.93) < by_length(0.86) - 1.0       # the scans cover a real change
     end
 
     # A column that is neutral to moist convection follows the budget of a rising parcel within
