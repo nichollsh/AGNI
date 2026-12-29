@@ -305,10 +305,10 @@ end
             calls = Ref(0); rho = _rho_ideal(v, mass); p1 = p0*exp(-s1)
             counted = (x, t, p) -> (calls[] += 1; rho(x, t, p))
             t, f, δ, δ_min, stop = lift_parcel(v, false, [x], ∇_dry, t0, p0, p1; rho=counted, load=load)
-            t_ref, len, δ_ref, low, f_ref = _fine_path(v, [x], rho, ∇_dry, t0, p0, p1, load; dt=1e-3)
+            t_ref, len, _, low, f_ref = _fine_path(v, [x], rho, ∇_dry, t0, p0, p1, load; dt=1e-3)
             @test isapprox(t, t_ref; atol=2e-3) && isapprox(f, f_ref; rtol=5e-4)
             @test isapprox(stop*s1, len[2]; rtol=2e-3) && isapprox(δ_min, low; rtol=0.02)
-            @test isapprox(δ, δ_ref[1]; atol=5e-5) && (δ > 0.0)
+            @test isapprox(δ, 4.9e-6; rtol=0.05)    # between the end of a layer (1e-5) and of `_rise` (-2e-7)
             @test 0 < calls[] < 6000            # the two motions one by one need 80,000 to 140,000
             # without mixing the parcel is warmer by much more than the tolerance
             @test lift_parcel(v, false, [x], ∇_dry, t0, p0, p1; rho=rho, load=0.0)[1] > t_ref + 0.02
@@ -318,7 +318,7 @@ end
         v = [gas("CO2"), gas("H2S")]; x = [0.53619544, 0.11544308]; mass = 0.0350893; p0 = 2.00601018e6; p1 = p0*exp(-0.0785)
         t, f, _, _, stop = lift_parcel(v, false, x, 0.18472653, 235.02422, p0, p1; rho=_rho_ideal(v, mass), load=2938.3954)
         t_ref, r_ref, len, _ = _budget_moles(v, x, mass, 0.18472653, 235.02422, p0, p1; load=2938.3954, n=40000)
-        @test isapprox(t, t_ref; atol=0.01) && isapprox(stop*0.0785, len; rtol=5e-3)
+        @test isapprox(t, t_ref; atol=2e-3) && isapprox(stop*0.0785, len; rtol=5e-3)
         @test (r_ref[2] < 0.997*0.11544308) && isapprox(f, 14.155; rtol=1e-3)       # 12.26 if H2S joins too late
 
         # A step does not jump over a narrow range in which warm gas is much lighter
@@ -330,6 +330,32 @@ end
             @test isapprox(t, t_ref; atol=2e-3) && isapprox(δ, δ_ref[1]; atol=5e-3) && (δ > 0.1)
         end
 
+        # The same with the real density of water in H2, from the pressure at which a layer begins at 274 K
+        h2o, h2 = gas("H2O"), gas("H2"); p0 = 97842.8; p1 = p0*exp(-0.03); x = species.get_Psat(h2o, 274.0)/p0
+        real_gas(x, t, p) = AGNI.density.calc_rho_mix([h2o, h2], [x[1], 1 - x[1]], t, p, x[1]*h2o.mmw + (1 - x[1])*h2.mmw)
+        calls = Ref(0); counted = (x, t, p) -> (calls[] += 1; real_gas(x, t, p))
+        t, f, δ, _, stop = lift_parcel([h2o], false, [x], 0.28, 274.0, p0, p1; rho=counted, load=1000.0)
+        t_ref, len, δ_ref, _, f_ref = _fine_path([h2o], [x], real_gas, 0.28, 274.0, p0, p1, 1000.0; dt=1e-3)
+        @test isapprox(t, t_ref; atol=1e-3) && isapprox(f, f_ref; rtol=5e-4) && (0 < calls[] < 6000)
+        @test isapprox(stop*0.03, len[2]; rtol=2e-3) && isapprox(δ, δ_ref[1]; rtol=3e-3)
+
+        # A path can begin at the top of a layer, at the melting point, where the latent heat jumps
+        rho = _rho_ideal(water, 0.0107); p0 = 8397.86498709043; x = species.get_Psat(water[1], 273.15)/p0
+        @test isapprox(AGNI.moist.expansion(water, [true], [x], rho, 273.15, p0), AGNI.moist.LAYER_δ_OUT; atol=1e-8)
+        for s1 in (4.785e-4, 5e-4)
+            t, f, _, δ_min, stop = lift_parcel(water, false, [x], 0.2875, 273.15, p0, p0*exp(-s1); rho=rho, load=0.67585689)
+            t_ref, len, _, _, f_ref = _fine_path(water, [x], rho, 0.2875, 273.15, p0, p0*exp(-s1), 0.67585689; dt=1e-4)
+            @test (0.0 < stop < 1.0) && (δ_min < 0.0) && isapprox(stop*s1, len[2]; rtol=2e-3) && isapprox(f, f_ref; rtol=0.02)
+            @test isapprox(t, t_ref; atol=2e-4)
+        end
+
+        # A gas at saturation that evaporates in the parcel ends this motion, at no cost
+        v = [gas("SO2"), gas("NH3")]; calls = Ref(0); rho_2 = _rho_ideal(v, 0.028)
+        counted = (x, t, p) -> (calls[] += 1; rho_2(x, t, p))
+        t = lift_parcel(v, false, [0.0670777, 0.1840487], 0.1, 275.0, 2.49653e6, 2.49653e6*exp(-0.05); rho=counted, load=100.0)[1]
+        t_ref = _budget_moles(v, [0.0670777, 0.1840487], 0.028, 0.1, 275.0, 2.49653e6, 2.49653e6*exp(-0.05); load=100.0, n=20000)[1]
+        @test isapprox(t, t_ref; atol=0.02) && (0 < calls[] < 110000)
+
         # A path can end inside of such a range, and the cost is limited there too
         for s1 in (0.0055, 0.0057, 0.0058, 0.01)
             calls = Ref(0); counted = (x, t, p) -> (calls[] += 1; rho(x, t, p))
@@ -339,20 +365,36 @@ end
         end
     end
 
-    # The solver differentiates the flux, so the end of a path must not jump where its start changes.
-    #    The steps along the top of a layer have no fixed place, and the layer ends inside of a step.
+    # The solver differentiates the flux, so the result of a path must not jump where its start or its
+    #    length changes. The path ends above a layer, or while the gas follows the top of a layer.
     @testset "end_of_a_path_along_a_layer_is_smooth" begin
         water = [species.load_gas(AGNI.paths.get_dir("thermodynamics"), "H2O", true, true)]
         rough(z) = maximum(abs, diff(diff(z)))
-        lift(mass, x, ∇_dry, t0, p0, s1, load) = lift_parcel(water, false, [x], ∇_dry, t0, p0, p0*exp(-s1);
-                                                            rho=_rho_ideal(water, mass), load=load)[1]
-        by_start(t0) = lift(0.01123679, 0.14189687, 0.18057729, t0, 11049.96, 1.165, 1.67955e6)
-        by_length(s1) = lift(0.01123679, 0.14189687, 0.18057729, 286.80254, 11049.96, s1, 1.67955e6)
-        melting(t0) = lift(0.0107, 0.76, 0.2875, t0, 8488.5, 0.7214, 155720.0)
-        @test rough(by_start.(range(286.9, 287.5; length=41))) < 1e-4
-        @test rough(by_length.(range(0.86, 0.93; length=41))) < 1e-4
-        @test rough(melting.(range(310.95, 311.05; length=41))) < 1e-4
-        @test by_length(0.93) < by_length(0.86) - 1.0       # the scans cover a real change
+        path(mass, x, ∇_dry, t0, p0, s1, load) = lift_parcel(water, false, [x], ∇_dry, t0, p0, p0*exp(-s1);
+                                                            rho=_rho_ideal(water, mass), load=load)
+        by_start(t0) = path(0.01123679, 0.14189687, 0.18057729, t0, 11049.96, 1.165, 1.67955e6)
+        by_length(s1) = path(0.01123679, 0.14189687, 0.18057729, 286.80254, 11049.96, s1, 1.67955e6)
+        melting(t0, s1=0.7214) = path(0.0107, 0.76, 0.2875, t0, 8488.5, s1, 155720.0)
+        for (fun, a, b) in ((by_start, 286.9, 287.5), (by_length, 0.86, 0.93), (melting, 310.95, 311.05),
+                            (t0 -> melting(t0, 0.0057), 310.70, 310.76), (s1 -> melting(310.73, s1), 0.0054, 0.0062))
+            o = fun.(range(a, b; length=41))
+            @test rough(getindex.(o, 1)) < 5e-6         # T [K]
+            @test rough(getindex.(o, 2)) < 1e-3*o[1][2] # flux factor
+            @test rough(getindex.(o, 5)) < 1e-3*o[1][5] # part without convection
+        end
+        @test by_length(0.93)[1] < by_length(0.86)[1] - 1.0     # the scans cover a real change
+
+        # Flux [W m-2] between two starts 1e-8 K apart, against the flux with the ascent in small steps
+        s1 = 0.21976183259744062; p0 = 14894.880474465994; mass = 0.008316590559855095
+        flux(lift) = AGNI.moist.stopped_flux(lift, 268.40372068238594, s1, 1e5, 8/101.88871919202917, 8.0)
+        code(t0) = flux(l -> path(mass, 0.4338383688465713, 0.28867765499658415, t0, p0, s1, l))
+        function fine(l)
+            t, len, δ, low, f = _fine_path(water, [0.4338383688465713], _rho_ideal(water, mass), 0.28867765499658415,
+                                            307.30327274778, p0, p0*exp(-s1), l; dt=1e-3, n=2000)
+            return t, f, δ[1], low, len[2]/s1
+        end
+        @test isapprox(code(307.30327274778256), code(307.3032727477921); rtol=1e-6)
+        @test isapprox(code(307.30327274778256), flux(fine); rtol=0.01)
     end
 
     # A column that is neutral to moist convection follows the budget of a rising parcel within
