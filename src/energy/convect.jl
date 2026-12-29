@@ -235,6 +235,38 @@ module convect
         return true
     end # end of mlt
 
+    """
+    Report stopped layers with at least two saturated gases at mole fractions
+    of 0.01 or more. Sample the cell below each stopped edge in the final column.
+    Give the gases and pressure [Pa] at the first such cell from the top.
+    """
+    function _warn_multiple_vapours(atmos::atmosphere.Atmos_t)
+        atmos.mlt_moist && isfinite(atmos.mlt_kstop) && length(atmos.condensates) >= 2 || return
+        layers = 0
+        first_cell = ""
+        for i in 2:atmos.nlev_c
+            atmos.mask_stop[i] || continue
+            gases = String[]
+            for g in atmos.condensates
+                x = atmos.gas_cvmr[g][i]
+                x >= 0.01 || continue
+                if get_Psat(atmos.gas_dat[g], atmos.tmp[i]) <= x*atmos.p[i]*(1 + 1e-9)
+                    push!(gases, g)
+                end
+            end
+            length(gases) >= 2 || continue
+            layers += 1
+            if layers == 1
+                first_cell = join(gases, ", ") * " at $(atmos.p[i]) Pa"
+            end
+        end
+        if layers > 0
+            label = layers == 1 ? "layer" : "layers"
+            @warn "$layers stopped $label with multiple saturated vapours at mole fractions >= 0.01, first $first_cell"
+        end
+        return nothing
+    end
+
     # Parcel that rises from cell i: its path as a function of `load` (see `moist.lift_parcel`), its
     #    mole fractions of `vaps`, if it has no other gas, and its density. Updates the cold trap `x_trap`.
     #    The other gases share the rest as in `chemistry.normalise_vmrs!`, also above saturation.
