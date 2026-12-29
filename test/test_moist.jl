@@ -319,7 +319,8 @@ end
         t, f, _, _, stop = lift_parcel(v, false, x, 0.18472653, 235.02422, p0, p1; rho=_rho_ideal(v, mass), load=2938.3954)
         t_ref, r_ref, len, _ = _budget_moles(v, x, mass, 0.18472653, 235.02422, p0, p1; load=2938.3954, n=40000)
         @test isapprox(t, t_ref; atol=2e-3) && isapprox(stop*0.0785, len; rtol=5e-3)
-        @test (r_ref[2] < 0.997*0.11544308) && isapprox(f, 14.155; rtol=1e-3)       # smaller if H2S joins too late
+        # the same budget in 100,000 steps gives 14.159; smaller if H2S joins too late
+        @test (r_ref[2] < 0.997*0.11544308) && isapprox(f, 14.159; rtol=1e-3)
 
         # A step does not jump over a narrow range in which warm gas is much lighter
         water = [gas("H2O")]; rho = _rho_ideal(water, 0.0107); p0 = 8451.26; p1 = p0*exp(-0.015)
@@ -400,6 +401,13 @@ end
             @test rough(getindex.(o, 5)) < 1e-3*o[1][5] # part without convection
         end
         @test by_length(0.93)[1] < by_length(0.86)[1] - 1.0     # the scans cover a real change
+
+        # Rounding does not decide how a path ends, where δ hardly changes along the path
+        so2 = [species.load_gas(AGNI.paths.get_dir("thermodynamics"), "SO2", true, true)]; p0 = 3.5298878927127537e6
+        ends = [lift_parcel(so2, false, [0.8272926358275361], 0.14428448523485898, 375.55206399305246 + e, p0,
+                            p0*exp(-0.0671396745907347); rho=_rho_ideal(so2, 0.03211159549536155), load=20580.491788461695)
+                for e in range(-5e-10, 5e-10; length=41)]
+        @test maximum(first, ends) - minimum(first, ends) < 1e-8 && (0.4 < ends[1][5] < 0.6)
 
         # Flux [W m-2] and its differences in the steps of the solver, against the flux with the ascent in small steps
         s1 = 0.21976183259744062; p0 = 14894.880474465994; mass = 0.008316590559855095
