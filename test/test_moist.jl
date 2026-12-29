@@ -321,8 +321,16 @@ end
         @test isapprox(t, t_ref; atol=0.01) && isapprox(stop*0.0785, len; rtol=5e-3)
         @test (r_ref[2] < 0.997*0.11544308) && isapprox(f, 14.155; rtol=1e-3)       # 12.26 if H2S joins too late
 
+        # A step does not jump over a narrow range in which warm gas is much lighter
+        water = [gas("H2O")]; rho = _rho_ideal(water, 0.0107); p0 = 8451.26; p1 = p0*exp(-0.015)
+        for t_mid in (271.59, 271.87, 272.80)
+            rho_thin = (x, t, p) -> rho(x, t, p)*(1.0 + 0.005*exp(-((t - t_mid)/0.05)^6))
+            t, _, δ, _, _ = lift_parcel(water, false, [0.76], 0.2875, 274.2, p0, p1; rho=rho_thin, load=100.0)
+            t_ref, _, δ_ref, _ = _fine_path(water, [0.76], rho_thin, 0.2875, 274.2, p0, p1, 100.0; dt=1e-3)
+            @test isapprox(t, t_ref; atol=2e-3) && isapprox(δ, δ_ref[1]; atol=5e-3) && (δ > 0.1)
+        end
+
         # A path can end inside of such a range, and the cost is limited there too
-        water = [gas("H2O")]; rho = _rho_ideal(water, 0.0107)
         for s1 in (0.0055, 0.0057, 0.0058, 0.01)
             calls = Ref(0); counted = (x, t, p) -> (calls[] += 1; rho(x, t, p))
             t = lift_parcel(water, false, [0.76], 0.2875, 310.73, 8488.5, 8488.5*exp(-s1); rho=counted, load=155720.0)[1]

@@ -346,24 +346,17 @@ module moist
         return nothing
     end
 
-    # The same for the decrease h of y=ln(T), or less at the end of the path. The gas stays at the top if
-    #    it gets heavy again where it rises, and light again where it is mixed: Equations 2.8 to 2.10 of
-    #    Dieci & Lopez (2009), https://doi.org/10.1137/080724599
+    # The same for the decrease h of y=ln(T). The gas stays at the top if it gets heavy again where it
+    #    rises, and light again where it is mixed: Equations 2.8 to 2.10 of Dieci & Lopez (2009),
+    #    https://doi.org/10.1137/080724599
     function _neutral_step(path::Path_t, s::Float64, y::Float64, h::Float64)
         margin(d, h) = _expansion(path, s + d, y - h) - LAYER_δ_OUT
         ∇_rise, _, ∇_mix = _both_gradients(path, s, y)
 
         # The way d in s lies between that of gas which is only mixed and of gas which only rises
-        h = min(h, ∇_mix*(path.s1 - s))
         d = min(h/∇_rise, path.s1 - s)
-        margin(h/∇_mix, h) > 0.0 || return nothing
-        if margin(d, h) < 0.0
-            d = _root(z -> margin(z, h), h/∇_mix, d, 1e-12)
-        elseif (h < ∇_rise*d) || (margin(d, ∇_rise*d) >= 0.0)
-            return nothing
-        else                            # the path ends first
-            h = _root(z -> margin(d, z), ∇_rise*d, h, 1e-12)
-        end
+        margin(h/∇_mix, h) > 0.0 > margin(d, h) || return nothing
+        d = _root(z -> margin(z, h), h/∇_mix, d, 1e-12)
 
         # Is the middle of the step also at the top, and does the gas stay there at the end?
         abs(margin(d/2, h/2)) < LAYER_δ_OUT/2 || return nothing
