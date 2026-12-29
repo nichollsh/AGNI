@@ -289,6 +289,27 @@ end
 
 @testset "moist" begin
 
+    # Water in a light dry gas crosses the ice point. The density cost bounds repeated
+    # returns to the same neutral layer. The reference follows each return separately.
+    @testset "water_crosses_the_neutral_layer_in_bounded_work" begin
+        water = species.load_gas(AGNI.paths.get_dir("thermodynamics"), "H2O", true, true)
+        @test !water.fail
+        # The dry molar masses [kg mol-1] put the neutral point outside and inside the bend.
+        for (mass, expected, factor, part) in ((0.0105, 258.71913, 9.65303, 1.036995e-5),
+                                               (0.0107, 259.65247, 10.24216, 1.040840e-5))
+            calls = Ref(0)
+            density = _rho_ideal([water], mass)
+            rho = (x, t, p) -> (calls[] += 1; density(x, t, p))
+            t, f, δ, low, stop = lift_parcel([water], false, [0.76], 0.2875, 310.73,
+                                         8488.5, 4126.0; rho=rho, load=155720.0)
+            @test isapprox(t, expected; atol=0.01)
+            @test isapprox(f, factor; rtol=0.001)
+            @test isapprox(stop, part; rtol=0.001)
+            @test low < -4.0 < 0.0 < δ < 1.0
+            @test 0 < calls[] < 15000
+        end
+    end
+
     # A column that is neutral to moist convection follows the budget of a rising parcel within
     #    1 K at each level, at two resolutions. The paths are dry at first, and they cross the
     #    melting point. Wrong budgets must miss by more than 1 K.
