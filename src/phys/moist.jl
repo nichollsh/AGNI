@@ -352,7 +352,6 @@ module moist
             else
                 s += step[1]; y -= step[2]; mixed += step[3]; f_sum += step[4]
                 dt = min(2*dt, NEUTRAL_DT)
-                _regroup!(path, s, y)
             end
         end
         # δ is the mean between the end of a layer and that of `_rise`
