@@ -292,6 +292,46 @@ end
 
 @testset "moist" begin
 
+    # Two stopped layers give one warning per column. A trace of a second gas
+    #    does not count, even if its partial pressure exceeds saturation.
+    @testset "stopped_layers_with_two_saturated_vapours" begin
+        mix = Dict("H2O"=>0.2, "NH3"=>0.01, "H2"=>0.79)
+        a = _moist_column(mix, 480.0, 50.0; nlev=30, p_top=0.5,
+                          mlt_kstop=0.03, condensates=["H2O", "NH3"])
+        _simple_curves!(a.gas_dat)
+        levels = (a.nlev_c-2):(a.nlev_c-1)
+        a.tmp .= 180.0
+        a.gas_cvmr["NH3"] .= 0.01
+        a.mask_stop[levels] .= true
+        @test all(species.get_Psat(a.gas_dat[g], a.tmp[i]) < a.p[i]*a.gas_cvmr[g][i]
+                  for g in a.condensates for i in levels)
+        mask, flux = copy(a.mask_stop), copy(a.flux_cdry)
+        @test isdefined(energy.convect, :_warn_multiple_vapours)
+        if isdefined(energy.convect, :_warn_multiple_vapours)
+            diagnose = energy.convect._warn_multiple_vapours
+            for _ in 1:2
+                @test_logs (:warn, r"2 stopped layers.*H2O, NH3.* Pa") diagnose(a)
+            end
+            @test a.mask_stop == mask && isequal(a.flux_cdry, flux)
+            a.gas_cvmr["NH3"] .= prevfloat(0.01)
+            @test_logs diagnose(a)
+            a.gas_cvmr["NH3"] .= 0.01
+            a.tmp[levels] .= 300.0
+            @test all(species.get_Psat(a.gas_dat["NH3"], a.tmp[i]) > a.p[i]*0.01 for i in levels)
+            @test_logs diagnose(a)
+            a.tmp .= 180.0
+            a.mask_stop .= false
+            @test_logs diagnose(a)
+            a.mask_stop .= mask
+            a.mlt_kstop = Inf
+            @test_logs diagnose(a)
+            a.mlt_kstop = 0.0
+            @test_logs (:warn, r"2 stopped layers") diagnose(a)
+            a.mlt_moist = false
+            @test_logs diagnose(a)
+        end
+    end
+
     # Gas at the top of a layer without convection can get heavy again where it rises, and light again
     #    where it is mixed. It then follows the top of the layer. The reference changes between both
     #    motions in steps of 1 mK. Each state: gas, dry molar mass [kg mol-1], and the path.
