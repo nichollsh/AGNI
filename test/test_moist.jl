@@ -319,7 +319,7 @@ end
         t, f, _, _, stop = lift_parcel(v, false, x, 0.18472653, 235.02422, p0, p1; rho=_rho_ideal(v, mass), load=2938.3954)
         t_ref, r_ref, len, _ = _budget_moles(v, x, mass, 0.18472653, 235.02422, p0, p1; load=2938.3954, n=40000)
         @test isapprox(t, t_ref; atol=2e-3) && isapprox(stop*0.0785, len; rtol=5e-3)
-        @test (r_ref[2] < 0.997*0.11544308) && isapprox(f, 14.155; rtol=1e-3)       # 12.26 if H2S joins too late
+        @test (r_ref[2] < 0.997*0.11544308) && isapprox(f, 14.155; rtol=1e-3)       # smaller if H2S joins too late
 
         # A step does not jump over a narrow range in which warm gas is much lighter
         water = [gas("H2O")]; rho = _rho_ideal(water, 0.0107); p0 = 8451.26; p1 = p0*exp(-0.015)
@@ -359,12 +359,14 @@ end
         t_ref = _budget_moles(v, [0.0670777, 0.1840487], 0.028, 0.1, 275.0, 2.49653e6, 2.49653e6*exp(-0.05); load=100.0, n=20000)[1]
         @test isapprox(t, t_ref; atol=0.02) && (0 < calls[] < 110000)
 
-        # A path can end inside of such a range, and the cost is limited there too
+        # A path can end while the gas follows the top, and the cost is limited there too
+        p0 = 8488.5; x = species.get_Psat(water[1], 310.73)/p0
         for s1 in (0.0055, 0.0057, 0.0058, 0.01)
-            calls = Ref(0); counted = (x, t, p) -> (calls[] += 1; rho(x, t, p))
-            t = lift_parcel(water, false, [0.76], 0.2875, 310.73, 8488.5, 8488.5*exp(-s1); rho=counted, load=155720.0)[1]
-            t_ref = _fine_path(water, [0.76], rho, 0.2875, 310.73, 8488.5, 8488.5*exp(-s1), 155720.0; dt=1e-3)[1]
-            @test isapprox(t, t_ref; atol=2e-3) && (0 < calls[] < 4000)
+            calls = Ref(0); counted = (x, t, p) -> (calls[] += 1; rho(x, t, p)); p1 = p0*exp(-s1)
+            t, f, _, _, stop = lift_parcel(water, false, [x], 0.2875, 310.73, p0, p1; rho=counted, load=155720.0)
+            t_ref, len, _, _, f_ref = _fine_path(water, [x], rho, 0.2875, 310.73, p0, p1, 155720.0; dt=1e-3)
+            @test isapprox(t, t_ref; atol=2e-3) && (0 < calls[] < 2000)
+            @test isapprox(f, f_ref; rtol=1e-4) && isapprox(stop*s1, len[2]; rtol=5e-3)
         end
     end
 
@@ -378,7 +380,8 @@ end
         by_start(t0) = path(0.01123679, 0.14189687, 0.18057729, t0, 11049.96, 1.165, 1.67955e6)
         by_length(s1) = path(0.01123679, 0.14189687, 0.18057729, 286.80254, 11049.96, s1, 1.67955e6)
         melting(t0, s1=0.7214) = path(0.0107, 0.76, 0.2875, t0, 8488.5, s1, 155720.0)
-        for (fun, a, b) in ((by_start, 286.9, 287.5), (by_length, 0.86, 0.93), (melting, 310.95, 311.05),
+        ice(t0) = path(0.0107, 0.76, 0.2875, t0, 8451.26, 0.015, 2.0)
+        for (fun, a, b) in ((ice, 274.15, 274.3), (by_start, 286.9, 287.5), (by_length, 0.86, 0.93), (melting, 310.95, 311.05),
                             (t0 -> melting(t0, 0.0057), 310.70, 310.76), (s1 -> melting(310.73, s1), 0.0054, 0.0062))
             o = fun.(range(a, b; length=41))
             @test rough(getindex.(o, 1)) < 5e-6         # T [K]
