@@ -1360,7 +1360,7 @@ module solve_energy
         # ----------------------------------------------------------
         # Print info
         # ----------------------------------------------------------
-        convect && energy.convect._warn_multiple_vapours(atmos)
+        energy.convect._warn_multiple_vapours(atmos)
         if convect && (atmos.num_heavy > 0)
             @warn "Saturated gas with heavy vapour is less steep than the moist gradient"
             @warn "    at $(atmos.num_heavy) edges. It is treated as stable."

@@ -238,37 +238,36 @@ module convect
     end # end of mlt
 
     # Warn if two vapours are saturated in the cell below a stopped edge and both keep a mole fraction of
-    #    `VAPOUR_WARN_VMR` after the rain. The message names the highest such cell. A gas that gets
-    #    saturated on the way up does not count.
+    #    `VAPOUR_WARN_VMR` after the rain. A gas that gets saturated on the way up does not count.
     function _warn_multiple_vapours(atmos::atmosphere.Atmos_t)
         any(atmos.mask_stop) || return nothing
-        vaps = [atmos.gas_dat[c] for c in atmos.condensates]
-        x_trap = [atmos.gas_cvmr[c][end] for c in atmos.condensates]
-        dry = [g for g in atmos.gas_names if !(g in atmos.condensates)]
+        names = atmos.condensates
+        x_trap = [atmos.gas_cvmr[c][end] for c in names]
         edges::Int64 = 0; top::String = ""
         for i in range(start=atmos.nlev_c, step=-1, stop=2)
-            x_vap, x_sat, _ = _vapours!(x_trap, atmos, vaps, dry, i)
-            wet = (x_vap .>= x_sat .* (1 - 1e-9)) .& (x_sat .>= VAPOUR_WARN_VMR)
-            if atmos.mask_stop[i] && (count(wet) >= 2)
+            x_sat = [get_Psat(atmos.gas_dat[c], atmos.tmp[i]) / atmos.p[i] for c in names]
+            x_trap .= atmos.coldtrap ? min.(x_trap, x_sat) : x_sat
+            atmos.mask_stop[i] || continue
+
+            x_old = [atmos.gas_cvmr[c][i] for c in names]
+            x_dry = sum(atmos.gas_cvmr[g][i] for g in atmos.gas_names if !(g in names); init=0.0)
+            x_vap = rain_out(x_old, x_trap, x_dry)
+            for _ in names      # the rain of one gas can bring the next one to saturation
+                x_old[x_vap .> x_trap] .= Inf
+                x_vap = rain_out(x_old, x_trap, x_dry)
+            end
+            total = x_dry > 0.0 ? 1.0 : sum(x_vap)      # without other gases, the vapours share the pressure
+            wet = (x_vap .>= x_sat .* (1 - 1e-9)) .& (x_vap .>= VAPOUR_WARN_VMR * total)
+            if count(wet) >= 2
                 edges += 1
-                top = @sprintf("%s at %.4e Pa", join(atmos.condensates[wet], ", "), atmos.p[i])
+                top = @sprintf("%s in the cell at %.4e Pa", join(names[wet], ", "), atmos.p[i])
             end
         end
         if edges > 0
             @warn "$edges stopped edge$(edges == 1 ? "" : "s") with two or more saturated vapours above " *
-                    "a mole fraction of $VAPOUR_WARN_VMR, first $top. The convective flux can be inaccurate there."
+                    "a mole fraction of $VAPOUR_WARN_VMR, at the highest $top. The convective flux can be inaccurate there."
         end
         return nothing
-    end
-
-    # Vapours in the gas that rises from cell i: mole fractions of `vaps` after the rain and at saturation,
-    #    and the mole fraction of the other gases before the rain. Updates the cold trap `x_trap`.
-    function _vapours!(x_trap::Vector{Float64}, atmos::atmosphere.Atmos_t, vaps::Vector, dry::Vector{String}, i::Int64)
-        x_sat = [get_Psat(v, atmos.tmp[i]) / atmos.p[i] for v in vaps]
-        x_trap .= atmos.coldtrap ? min.(x_trap, x_sat) : x_sat
-        x_old = [atmos.gas_cvmr[c][i] for c in atmos.condensates]
-        x_dry = sum(atmos.gas_cvmr[g][i] for g in dry; init=0.0)
-        return rain_out(x_old, x_trap, x_dry), x_sat, x_dry
     end
 
     # Parcel that rises from cell i: its path as a function of `load` (see `moist.lift_parcel`), its
@@ -276,7 +275,11 @@ module convect
     #    The other gases share the rest as in `chemistry.normalise_vmrs!`, also above saturation.
     function _parcel!(x_trap::Vector{Float64}, atmos::atmosphere.Atmos_t, vaps::Vector,
                         dry::Vector{String}, i::Int64, ∇_dry::Float64)
-        x_vap, _, x_dry = _vapours!(x_trap, atmos, vaps, dry, i)
+        x_sat = [get_Psat(v, atmos.tmp[i]) / atmos.p[i] for v in vaps]
+        x_trap .= atmos.coldtrap ? min.(x_trap, x_sat) : x_sat
+        x_old = [atmos.gas_cvmr[c][i] for c in atmos.condensates]
+        x_dry = sum(atmos.gas_cvmr[g][i] for g in dry; init=0.0)
+        x_vap = rain_out(x_old, x_trap, x_dry)
         pure = x_dry <= 0.0
         rho = isfinite(atmos.mlt_kstop) ? _density(atmos, dry, i) : nothing
         lift(load) = lift_parcel(vaps, pure, x_vap, ∇_dry, atmos.tmp[i], atmos.p[i], atmos.p[i-1];
