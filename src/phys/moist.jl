@@ -22,6 +22,8 @@ module moist
     const LAYER_δ_MIN::Float64 = 1.0e-7  # thermal expansion that counts as zero
     const LAYER_δ_OUT::Float64 = 1.0e-5  # thermal expansion at the top of a layer without convection
     const LAYER_δ_LOOK::Float64 = 0.3    # thermal expansion below which thin layers are searched
+    const NEUTRAL_DT::Float64  = 0.25    # longest step along the top of a layer without convection [K]
+    const NEUTRAL_HALVINGS::Int64 = 10   # smallest part of this step, as a power of 1/2
     const FADE_DT_S2::Float64  = 10.0    # range in which S2 loses its effect on δ [K]
 
     """
@@ -243,7 +245,8 @@ module moist
     `δ < 0`, convection stops. Such a layer carries the flux `F` by mixing with a coefficient
     `K`, for `load = F/(K g)`. Its gradient is then steeper than `∇`, by `load / (ρ f / ∇_dry)`,
     where both `∇` and `f` count the gases that rain out at this gradient. The path continues
-    above it on the gradient `∇`.
+    above it on the gradient `∇`. Where the gas gets heavy again on `∇`, and light again on the
+    gradient of the layer, the path follows `δ = 0` between both.
 
     Arguments:
     - `vaps::Vector{Gas_t}`     gases that can condense
@@ -287,34 +290,26 @@ module moist
         f::Float64 = 1.0    # mean over the path, of which only the saturated part condenses
         δ_sum::Float64 = 0.0; δ_min::Float64 = 1.0; stop::Float64 = 0.0
 
-        returns = 0
         # From one condensation level, or edge of a layer without convection, to the next
         while s1 - s > 1e-10
             _regroup!(path, s, y)
             δ::Float64 = _expansion(path, s, y)
             δ_min = min(δ, δ_min)
-            if returns >= 2 && abs(δ - LAYER_δ_OUT) < LAYER_δ_MIN
+            if abs(δ - LAYER_δ_OUT) < LAYER_δ_MIN
                 step = _neutral_step(path, s, y)
                 if !isnothing(step)
-                    s, y, mixed, df, dδ = step
+                    s, y, mixed, f_free, δ_free = step
                     stop += mixed / s1
-                    f += df / s1
-                    δ_sum += dδ
+                    f += f_free / s1
+                    δ_sum += δ_free
                     continue
                 end
-                returns = 0
             end
             if δ < -LAYER_δ_MIN
                 s_new, y_new = _cross_layer(path, s, y)
                 stop += (s_new - s) / s1
             else
                 s_new, y_new, f, δ_sum, δ_min = _rise(path, s, y, _next_level(path, s, y), f, δ_sum, δ_min)
-            end
-            # Only combine returns shorter than a fifth of a combined step.
-            if exp(y) - exp(y_new) > SLOPE_DT / 100
-                returns = 0
-            elseif δ < -LAYER_δ_MIN
-                returns += 1
             end
             # a layer can be thinner than the round-off of s
             (s_new > s) || (y_new < y) || error("The path of the parcel ends at $(exp(y)) K")
@@ -340,47 +335,61 @@ module moist
     # Do all gases in the parcel condense, if those in `wet` do?
     _all_wet(path::Path_t, wet::Vector{Bool}) = path.pure && all(@. wet || (path.x_vap <= 0.0))
 
-    # Combine short returns to the same neutral layer. Both paths must point towards it
-    # (Dieci & Lopez 2009, Eqs. 2.8 to 2.10). Otherwise follow the individual crossings.
+    # Follow the top of a layer without convection, where δ = `LAYER_δ_OUT`, by one step. Returns the
+    #    new s and y, the length in s that is mixed, and what the rest adds to the integrals of the
+    #    flux factor and of δ. Returns nothing where the gas does not stay at the top.
     function _neutral_step(path::Path_t, s::Float64, y::Float64)
-        # Resolve the bend of a saturation curve with 20 steps per slope half-width.
-        h = SLOPE_DT / (20 * exp(y))
-        y_end = y - h
-        margin(d) = _expansion(path, s + d, y_end) - LAYER_δ_OUT
-        g = _gradient(path, s, y)[1]
-        g > 0.0 || return nothing
-        bound = min(path.s1 - s, 2h/g)
-        margin(0.0) > 0.0 > margin(bound) || return nothing
-        d = _root(margin, 0.0, bound, 1e-12)
-        abs(margin(d)) < LAYER_δ_MIN || return nothing
-
-        # At both ends and the midpoint, check for a change of vapours and for a return
-        # towards the boundary from each side.
-        function gradients(u)
-            a, b = s + u*d, y - u*h
-            any(_dryness(path, a, b) .< 1e-9) && return nothing
-            t, p = exp(b), path.p0 * exp(-a)
-            x = _mole_fractions(path.vaps, path.wet, path.x_vap, t, p)
-            rise, fac, wet = _gradient(path, a, b)
-            mix, _, heavy = _gradient(path, a, b; mix=path.load/path.rho(x, t, p))
-            wet == path.wet == heavy || return nothing
-            0.0 < rise*d < h < mix*d || return nothing
-            δ = _expansion(path, a, b)
-            drop = h/100
-            _expansion(path, a+drop/rise, b-drop) < δ < _expansion(path, a+drop/mix, b-drop) || return nothing
-            return rise, mix, fac
+        for k in 0:NEUTRAL_HALVINGS
+            step = _neutral_step(path, s, y, NEUTRAL_DT * exp(-y) / 2^k)
+            isnothing(step) || return step
         end
-        isnothing(gradients(0.0)) && return nothing
-        isnothing(gradients(1.0)) && return nothing
-        mid = gradients(0.5)
-        isnothing(mid) && return nothing
+        return nothing
+    end
 
-        # h = rise*(d - mixed) + mix*mixed. Only the rising part enters both means.
-        rise, mix, fac = mid
-        mixed = (h - rise*d)/(mix - rise)
-        free = d - mixed
-        mean_δ = (LAYER_δ_OUT - 2*LAYER_δ_MIN)/2
-        return s+d, y_end, mixed, free*(fac-1), free*(mean_δ-1)
+    # The same for the decrease h of y=ln(T), or less at the end of the path. The gas stays at the top if
+    #    it gets heavy again where it rises, and light again where it is mixed: Equations 2.8 to 2.10 of
+    #    Dieci & Lopez (2009), https://doi.org/10.1137/080724599
+    function _neutral_step(path::Path_t, s::Float64, y::Float64, h::Float64)
+        margin(d, h) = _expansion(path, s + d, y - h) - LAYER_δ_OUT
+        ∇_rise, _, ∇_mix = _both_gradients(path, s, y)
+
+        # The way d in s lies between that of gas which is only mixed and of gas which only rises
+        h = min(h, ∇_mix*(path.s1 - s))
+        d = min(h/∇_rise, path.s1 - s)
+        margin(h/∇_mix, h) > 0.0 || return nothing
+        if margin(d, h) < 0.0
+            d = _root(z -> margin(z, h), h/∇_mix, d, 1e-12)
+        elseif (h < ∇_rise*d) || (margin(d, ∇_rise*d) >= 0.0)
+            return nothing
+        else                            # the path ends first
+            h = _root(z -> margin(d, z), ∇_rise*d, h, 1e-12)
+        end
+
+        # Is the middle of the step also at the top, and does the gas stay there at the end?
+        abs(margin(d/2, h/2)) < LAYER_δ_OUT/2 || return nothing
+        any(_dryness(path, s + d, y - h) .< 1e-9) && return nothing
+        ∇_rise, _, ∇_mix = _both_gradients(path, s + d, y - h)
+        margin(d + h/(100*∇_rise), 1.01*h) < margin(d, h) < margin(d + h/(100*∇_mix), 1.01*h) || return nothing
+
+        # Both motions together cool the gas by h. δ is the mean between the end of a layer and that of `_rise`.
+        ∇_rise, f, ∇_mix = _both_gradients(path, s + d/2, y - h/2)
+        mixed = (h - ∇_rise*d) / (∇_mix - ∇_rise)
+        δ = (LAYER_δ_OUT - 2*LAYER_δ_MIN) / 2
+        return s + d, y - h, mixed, (d - mixed)*(f - 1.0), (d - mixed)*(δ - 1.0)
+    end
+
+    # Gradient and flux factor of a rising parcel, and the gradient of gas that is only mixed
+    function _both_gradients(path::Path_t, s::Float64, y::Float64)::NTuple{3,Float64}
+        ∇, f, _ = _gradient(path, s, y)
+        return ∇, f, _mixed_gradient(path, s, y)[1]
+    end
+
+    # Gradient in a layer that carries its flux by mixing, and which gases condense there
+    function _mixed_gradient(path::Path_t, s::Float64, y::Float64)::Tuple{Float64,Vector{Bool}}
+        p = path.p0*exp(-s)
+        x = _mole_fractions(path.vaps, path.wet, path.x_vap, exp(y), p)
+        ∇, _, wet = _gradient(path, s, y; mix=path.load/path.rho(x, exp(y), p))
+        return ∇, wet
     end
 
     # Gradient and flux factor at s for y=ln(T), and which gases condense there
@@ -504,12 +513,7 @@ module moist
     #    again, where the gases that rain out change, or to the end of the path. Its flux is
     #    F = ρ K c_p (T/H) f (∇_T - ∇) = K g ρ f/∇_dry (∇_T - ∇), and ds/dy = -1/∇_T.
     function _cross_layer(path::Path_t, s::Float64, y::Float64)::Tuple{Float64,Float64}
-        function layer(s, y)
-            p = path.p0*exp(-s)
-            x = _mole_fractions(path.vaps, path.wet, path.x_vap, exp(y), p)
-            return _gradient(path, s, y; mix=path.load/path.rho(x, exp(y), p))
-        end
-        ds_dy(s, y) = -1.0 / layer(s, y)[1]
+        ds_dy(s, y) = -1.0 / _mixed_gradient(path, s, y)[1]
         function step(h)
             k1 = ds_dy(s, y)
             k2 = ds_dy(s - k1*h/2, y - h/2)
@@ -520,7 +524,7 @@ module moist
         # A gas at saturation that would evaporate in the parcel can rain out in the layer
         saturated(s, y) = _dryness(path, s, y) .< 1e-9
         path.wet .|= saturated(s, y)
-        path.wet .= layer(s, y)[3]
+        path.wet .= _mixed_gradient(path, s, y)[2]
         others::Vector{Bool} = .!saturated(s, y)    # gases that can reach saturation
 
         # positive inside of the layer, which ends a little above δ=0, so that it does not begin
@@ -542,7 +546,7 @@ module moist
             end
             edge(h) > 0.0 || break
             s, y = step(h), y - h
-            layer(s, y)[3] == path.wet || return s, y
+            _mixed_gradient(path, s, y)[2] == path.wet || return s, y
             others .= .!saturated(s, y)
         end
         h = _root(edge, 0.0, h, 1e-12)

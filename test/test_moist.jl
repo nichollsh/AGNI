@@ -341,9 +341,9 @@ end
         by_start(t0) = lift(0.01123679, 0.14189687, 0.18057729, t0, 11049.96, 1.165, 1.67955e6)
         by_length(s1) = lift(0.01123679, 0.14189687, 0.18057729, 286.80254, 11049.96, s1, 1.67955e6)
         melting(t0) = lift(0.0107, 0.76, 0.2875, t0, 8488.5, 0.7214, 155720.0)
-        @test rough(by_start.(range(286.9, 287.5; length=41))) < 3e-4
-        @test rough(by_length.(range(0.86, 0.93; length=41))) < 3e-4
-        @test rough(melting.(range(310.95, 311.05; length=41))) < 3e-4
+        @test rough(by_start.(range(286.9, 287.5; length=41))) < 1e-4
+        @test rough(by_length.(range(0.86, 0.93; length=41))) < 1e-4
+        @test rough(melting.(range(310.95, 311.05; length=41))) < 1e-4
         @test by_length(0.93) < by_length(0.86) - 1.0       # the scans cover a real change
     end
 
