@@ -495,7 +495,8 @@ const lookup_rho = AGNI.consts._lookup_rho
                 @test off.eos == species.EOS_VDW
                 @test isapprox(density.calc_rho_gas(2000.0, 1e10, off), 100.0; rtol=1e-12)
             end
-            @test load(dir; real_gas=false, helium_table=true).eos == species.EOS_IDEAL
+            ideal = load(dir; real_gas=false, helium_table=true)
+            @test !ideal.fail && ideal.eos == species.EOS_IDEAL
 
             gas = load(dir; helium_table=true)
             @test !gas.fail && gas.eos == species.EOS_CMS19
