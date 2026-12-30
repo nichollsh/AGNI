@@ -513,54 +513,58 @@ end
     end
 end
 
-# The optional `physics.helium_table` key must reach the gas data and the output file. The data
-# folder of the test has a `He.nc` with a table of 1 kg m-3 everywhere, or without any table.
+# The optional `physics.helium_table` key must reach the gas data and the output file. The helium
+# file of the test has a Van der Waals density of 2 kg m-3, and a table of 1 kg m-3 or none.
 @testset "agni_from_config_helium_table" begin
-    res = mktempdir()
-    thermo = mkpath(joinpath(res, "thermodynamics"))
-    shipped = joinpath(AGNI_CORE_ROOT, "res", "thermodynamics")
-    for f in filter(!startswith("He.nc"), readdir(shipped))
-        symlink(joinpath(shipped, f), joinpath(thermo, f))
+    thermo = mktempdir()
+    path = joinpath(thermo, "He.nc")
+
+    function run_helium(on)
+        cfg = _minimal_greygas_cfg()
+        cfg["execution"]["solver"] = "none"
+        cfg["plots"]["contribution"] = false
+        cfg["composition"]["vmr_dict"] = Dict("He" => 1.0)
+        cfg["physics"]["real_gas"] = true
+        isnothing(on) || (cfg["physics"]["helium_table"] = on)
+        logs, ok = Test.collect_test_logs() do
+            withenv(() -> AGNI.run_from_config(cfg), "AGNI_DIR_thermodynamics" => thermo)
+        end
+        ok || return nothing
+        NCDataset(joinpath(cfg["files"]["output_dir"], "atm.nc")) do ds
+            return ds["density"][end], (haskey(ds, "helium_table") ? ds["helium_table"][] : 'n')
+        end
     end
 
     for table in (false, true)
-        NCDataset(joinpath(thermo, "He.nc"), "c") do ds
+        NCDataset(path, "c") do ds
             defVar(ds, "created", AGNI.species.MIN_DATA_VERSION, ())
             defVar(ds, "mmw", 4.0026e-3, ())
             defVar(ds, "JANAF", "He", ())
-            if table
-                defVar(ds, "cms19_T", [100.0, 5000.0], ("cms19_T",))
-                defVar(ds, "cms19_P", [0.0, 6.0, 11.0], ("cms19_P",))
-                defVar(ds, "cms19_rho", zeros(2, 3), ("cms19_T", "cms19_P"))
+            for (law, rho) in (table ? (("vdw", 2.0), ("cms19", 1.0)) : (("vdw", 2.0),))
+                defVar(ds, law*"_T", [100.0, 5000.0], (law*"_T",))
+                defVar(ds, law*"_P", [0.0, 6.0, 11.0], (law*"_P",))
+                defVar(ds, law*"_rho", fill(log10(rho), 2, 3), (law*"_T", law*"_P"))
             end
         end
-        write(joinpath(thermo, "He.nc.chk"), AGNI.blake.hash_file(joinpath(thermo, "He.nc")))
+        write(path*".chk", AGNI.blake.hash_file(path))
 
-        rho_ground = Float64[]
-        for on in (nothing, false, true)
-            cfg = _minimal_greygas_cfg()
-            cfg["files"]["res_dir"] = res
-            cfg["execution"]["solver"] = "none"
-            cfg["plots"]["contribution"] = false
-            cfg["composition"]["vmr_dict"] = Dict("He" => 1.0)
-            cfg["physics"]["real_gas"] = true
-            isnothing(on) || (cfg["physics"]["helium_table"] = on)
-            logs, ok = Test.collect_test_logs() do
-                AGNI.run_from_config(cfg)
-            end
-            @test ok == (table || on !== true)
-            ok || continue
-            NCDataset(joinpath(cfg["files"]["output_dir"], "atm.nc")) do ds
-                @test haskey(ds, "helium_table") == (on === true)
-                push!(rho_ground, ds["density"][end])
-            end
+        for on in (nothing, false)
+            rho, flag = run_helium(on)
+            @test isapprox(rho, 2.0; rtol=1e-10)
+            @test flag == 'n'
         end
-        @test rho_ground[1] == rho_ground[2]
         if table
-            # 10 bar at 350 K: 1 kg m-3 from the table, 1.4 from the ideal gas law
-            @test isapprox(rho_ground[3], 1.0; rtol=1e-6)
-            @test rho_ground[1] > 1.2
+            rho, flag = run_helium(true)
+            @test isapprox(rho, 1.0; rtol=1e-10)
+            @test flag == 'y'
+        else
+            @test isnothing(run_helium(true))
         end
+    end
+
+    # Only true and false are valid
+    for wrong in ("false", 1)
+        @test isnothing(run_helium(wrong))
     end
 end
 

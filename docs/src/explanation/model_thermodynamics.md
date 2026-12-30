@@ -30,9 +30,9 @@ Densities of individual gas components are calculated using one of several equat
 
 ### Density of helium
 
-The Van der Waals density of helium cannot exceed 168 kg/m³. At 2000 K the table of [chabrier_eos_2019](@citet) gives 1.6 times the Van der Waals density at 10,000 bar and 4.0 times at 100,000 bar. The setting `helium_table` exchanges the density and keeps the heat capacity. The dry initial profile depends on the density, so it changes too. The shipped `He.nc` has no table. With both settings true, AGNI stops at setup when helium is in the gas and its file or table is missing.
+The Van der Waals density of helium cannot exceed 168 kg/m³. At 2000 K the table of [chabrier_eos_2019](@citet) gives 1.6 times the Van der Waals density at 10,000 bar and 4.0 times at 100,000 bar. The setting `helium_table` exchanges the density and keeps the heat capacity. The dry initial profile depends on the density, so it changes too. The shipped `He.nc` has no table. With both settings true, AGNI stops at setup when it loads helium and the file or its table is missing. Chemistry loads every volatile gas, so it needs the table too.
 
-A file with the table holds `cms19_T` [K], `cms19_P` [$\log_{10}$ Pa] and `cms19_rho` [$\log_{10}$ kg/m³]. In Julia the density has the shape (T, P), which `ncdump` and Python show as (P, T). At 100 Pa and above, temperatures and pressures outside the axes take the density at the edge.
+A file with the table holds `cms19_T` [K], `cms19_P` [$\log_{10}$ Pa] and `cms19_rho` [$\log_{10}$ kg/m³]. In Julia the density has the shape (T, P), which `ncdump` and Python show as (P, T). At 100 Pa and above, temperatures and pressures outside the axes take the density at the edge. The attribute `source` of the density names the origin of the values.
 
 ### Density below 100 Pa
 

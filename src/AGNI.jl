@@ -283,9 +283,11 @@ module AGNI
             oceans  = Bool(cfg["physics"]["oceans"])
             condensates = cfg["composition"]["condensates"]
 
-            if haskey(cfg["physics"], "helium_table")
-                helium_table = Bool(cfg["physics"]["helium_table"])
+            if !(get(cfg["physics"], "helium_table", false) isa Bool)
+                @error "Config: physics.helium_table must be true or false"
+                return false
             end
+            helium_table = get(cfg["physics"], "helium_table", helium_table)
             if haskey(cfg["physics"], "coldtrap")
                 coldtrap = Bool(cfg["physics"]["coldtrap"])
             end

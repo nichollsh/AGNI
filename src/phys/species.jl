@@ -365,11 +365,11 @@ module species
                     end
 
                     # check shape
-                    if !(length(gas.eos_ρ) == length(gas.eos_P) * length(gas.eos_T))
+                    if size(gas.eos_ρ) != (length(gas.eos_T), length(gas.eos_P))
                         @warn("Could not parse $formula EOS data from file")
                         @warn("    temp. length = $(length(gas.eos_T))")
                         @warn("    pres. length = $(length(gas.eos_P))")
-                        @warn("    dens. length = $(length(gas.eos_ρ))")
+                        @warn("    dens. shape  = $(size(gas.eos_ρ))")
                         gas.fail = true
                         return gas
                     end

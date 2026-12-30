@@ -503,6 +503,18 @@ const lookup_rho = AGNI.consts._lookup_rho
             rho = density.calc_rho_gas(2000.0, 1e10, gas)
             @test isapprox(rho, 627.71; rtol=1e-4)
             @test isapprox(density.calc_rho_gas(2120.0, 3e9, gas), 302.3; rtol=1e-3)
+            # A table on (P, T) in place of (T, P) is refused
+            NCDataset(joinpath(mkpath(joinpath(dir, "swapped")), "He.nc"), "c") do ds
+                defVar(ds, "created", species.MIN_DATA_VERSION, ())
+                defVar(ds, "mmw", vdw.mmw, ())
+                defVar(ds, "JANAF", "He", ())
+                defVar(ds, "cms19_T", [100.0, 5000.0], ("cms19_T",))
+                defVar(ds, "cms19_P", [0.0, 6.0, 11.0], ("cms19_P",))
+                defVar(ds, "cms19_rho", zeros(3, 2), ("cms19_P", "cms19_T"))
+            end
+            with_logger(MinLevelLogger(current_logger(), Test.Logging.Error+1)) do
+                @test load(joinpath(dir, "swapped"); helium_table=true).fail
+            end
             # Density falls with temperature, and is 4 times the Van der Waals value at 1e10 Pa
             @test density.calc_rho_gas(2200.0, 1e10, gas) < rho
             @test rho > 3.9 * density.calc_rho_gas(2000.0, 1e10, vdw)
