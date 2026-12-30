@@ -1,6 +1,7 @@
 using Test
 using AGNI
 using Logging
+using NCDatasets
 
 const AGNI_CORE_ROOT = abspath(joinpath(dirname(abspath(@__FILE__)), "../"))
 const AGNI_CORE_TEST_CFG = joinpath(AGNI_CORE_ROOT, "test", "test.toml")
@@ -508,6 +509,33 @@ end
         if !expected
             warns = [l.message for l in logs if l.level == Logging.Warn]
             @test any(occursin("Unbalanced boundary redistribution", m) for m in warns)
+        end
+    end
+end
+
+# The optional `physics.helium_table` key must reach the gas data. A shipped `He.nc` without a
+# table refuses the request, and one with a table is named in the output file.
+@testset "agni_from_config_helium_table" begin
+    for on in (nothing, false, true)
+        cfg = _minimal_greygas_cfg()
+        cfg["execution"]["solver"] = "none"
+        cfg["plots"]["contribution"] = false
+        cfg["composition"]["vmr_dict"] = Dict("H2" => 0.8, "He" => 0.2)
+        cfg["physics"]["real_gas"] = true
+        isnothing(on) || (cfg["physics"]["helium_table"] = on)
+        logs, ok = Test.collect_test_logs() do
+            AGNI.run_from_config(cfg)
+        end
+        refused = any(occursin("helium_table", string(l.message)) for l in logs if l.level == Logging.Warn)
+        if on === true
+            @test ok == !refused
+        else
+            @test ok && !refused
+        end
+        if ok
+            NCDataset(joinpath(cfg["files"]["output_dir"], "atm.nc")) do ds
+                @test haskey(ds, "helium_table") == (on === true)
+            end
         end
     end
 end

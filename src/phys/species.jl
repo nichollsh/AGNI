@@ -338,14 +338,8 @@ module species
                     end
 
                     # use cms19 EOS for helium, only if requested
-                    if (formula == "He") && helium_table
-                        if haskey(ds, "cms19_T")
-                            gas.eos = EOS_CMS19
-                        else
-                            @warn("Could not find CMS19 table for He equation of state")
-                            gas.fail = true
-                            return gas
-                        end
+                    if (formula == "He") && helium_table && ENABLE_CMS19 && haskey(ds, "cms19_T")
+                        gas.eos = EOS_CMS19
                     end
 
                 end
@@ -452,6 +446,12 @@ module species
             gas.cap_I = extrapolate(interpolate((gas.cap_T,), gas.cap_C, Gridded(Linear())), Flat())
             gas.lat_I = extrapolate(interpolate((gas.lat_T,), gas.lat_H, Gridded(Linear())), Flat())
             gas.sat_I = extrapolate(interpolate((gas.sat_T,), gas.sat_P, Gridded(Linear())), Flat())
+        end
+
+        # Another density law must not replace the requested table
+        if (formula == "He") && helium_table && real_gas && (gas.eos != EOS_CMS19)
+            @warn("Setting `helium_table` needs a CMS19 table in '$fpath'")
+            gas.fail = true
         end
 
         # Particle mass [kg] from the final molar mass (N_A = R_gas / k_B)

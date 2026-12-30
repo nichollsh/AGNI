@@ -25,8 +25,14 @@ Densities of individual gas components are calculated using one of several equat
 
 * The **Van der Waals** equation of state is the default for most gases, accounting for intermolecular attractions and excluded volume [Kontogeorgis_TakingAnot_2019](@citep).
 * **AQUA** is implemented as the EOS for water across a wide range of pressures and temperatures, including supercritical states [haldemann_aqua_2020](@citep).
-* The [chabrier_eos_2019](@citet) EOS is used for hydrogen. It is used for helium when `helium_table` is true. The Van der Waals density of helium cannot exceed 168 kg/m³. At 2000 K the table gives 1.6 times the Van der Waals density at 10,000 bar and 4.0 times at 100,000 bar.
+* The [chabrier_eos_2019](@citet) EOS is used for hydrogen. It is used for helium when `helium_table` is true (see below).
 * For any gas not covered by the above, AGNI falls back to the ideal gas EOS: $\rho = p \mu / (R T)$.
+
+### Density of helium
+
+The Van der Waals density of helium cannot exceed 168 kg/m³. At 2000 K the table of [chabrier_eos_2019](@citet) gives 1.6 times the Van der Waals density at 10,000 bar and 4.0 times at 100,000 bar. The setting `helium_table` changes only the density. The heat capacity of helium stays the same. The shipped `He.nc` has no table, and AGNI stops at setup when the setting is true and the file or its table is missing.
+
+A file with the table holds `cms19_T` [K], `cms19_P` [$\log_{10}$ Pa] and `cms19_rho` [$\log_{10}$ kg/m³, on (`cms19_T`, `cms19_P`)]. Outside the range of its axes the density keeps the value at the edge.
 
 ### Density below 100 Pa
 

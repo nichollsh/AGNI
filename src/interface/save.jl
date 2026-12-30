@@ -6,6 +6,7 @@
 module save
 
     import ..atmosphere
+    import ..species
     import ..paths: get_avail_space
 
     using DataStructures
@@ -281,6 +282,11 @@ module save
                 var_rgas[1] = 'y'
             else
                 var_rgas[1] = 'n'
+            end
+
+            # Written only when the table is in use
+            if haskey(atmos.gas_dat, "He") && (atmos.gas_dat["He"].eos == species.EOS_CMS19)
+                defVar(ds, "helium_table", 'y', (), attrib = OrderedDict("units" => "1", "long_name" => "Flag indicating use of the CMS19 table for the density of helium"))
             end
 
             if atmos.is_solved

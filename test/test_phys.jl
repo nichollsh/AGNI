@@ -457,49 +457,68 @@ const lookup_rho = AGNI.consts._lookup_rho
     # -------------
     @testset "helium_table_replaces_vdw_only_on_request" begin
         thermo = "$RES_DIR/thermodynamics/"
-        vdw = species.load_gas(thermo, "He", true, true)
+        load(dir; gas="He", real_gas=true, kwargs...) = species.load_gas(dir, gas, true, real_gas; check_integrity=false, kwargs...)
+        vdw = load(thermo)
         @test vdw.eos == species.EOS_VDW
-        @test density.calc_rho_gas(2000.0, 1e11, vdw) < vdw.mmw / 2.38e-5     # molar mass over b
+        @test density.calc_rho_gas(2000.0, 1e11, vdw) < vdw.mmw / 2.38e-5     # molar mass over b of He [m3 mol-1]
 
-        # A file without the table is refused, since the density would silently stay as it was
-        with_logger(MinLevelLogger(current_logger(), Test.Logging.Error+1)) do
-            mktempdir() do dir
-                NCDataset(joinpath(dir, "He.nc"), "c") do ds
+        # Other gases ignore the setting
+        n2 = load(thermo; gas="N2", helium_table=true)
+        @test !n2.fail && n2.eos == species.EOS_VDW
+
+        mktempdir() do dir
+            path = joinpath(dir, "He.nc")
+            # Another density must not replace the table silently: no file, then a file without a table
+            with_logger(MinLevelLogger(current_logger(), Test.Logging.Error+1)) do
+                @test load(dir; helium_table=true).fail
+                @test !load(dir).fail
+                NCDataset(path, "c") do ds
                     defVar(ds, "created", species.MIN_DATA_VERSION, ())
                     defVar(ds, "mmw", vdw.mmw, ())
                     defVar(ds, "JANAF", "He", ())
                 end
-                @test species.load_gas(dir, "He", true, true; check_integrity=false,
-                                       helium_table=true).fail
-                @test !species.load_gas(dir, "He", true, true; check_integrity=false).fail
-                # Without real gases, and for other gases, the setting has no effect
-                @test species.load_gas(dir, "He", true, false; check_integrity=false,
-                                       helium_table=true).eos == species.EOS_IDEAL
+                @test load(dir; helium_table=true).fail
+                @test !load(dir).fail
             end
-        end
-        h2 = species.load_gas(thermo, "H2", true, true; helium_table=true)
-        @test h2.eos == species.EOS_CMS19
 
-        # A file with a table: 4 nodes of Chabrier et al. (2019) at 1995 and 2239 K, 1e9 and 1e10 Pa
-        mktempdir() do dir
-            path = cp(realpath(joinpath(thermo, "He.nc")), joinpath(dir, "He.nc"))
-            chmod(path, 0o644)
+            # 4 nodes of Chabrier et al. (2019) at 1995 and 2239 K, 1e9 and 1e10 Pa [log10 kg m-3],
+            # and a Van der Waals table of 100 kg m-3
             NCDataset(path, "a") do ds
-                if !haskey(ds, "cms19_T")
-                    defVar(ds, "cms19_T", 10.0 .^ [3.3, 3.35], ("cms19_T",))
-                    defVar(ds, "cms19_P", [9.0, 10.0], ("cms19_P",))
-                    defVar(ds, "cms19_rho", [2.212072 2.797977; 2.180734 2.786829], ("cms19_T", "cms19_P"))
-                end
+                defVar(ds, "cms19_T", 10.0 .^ [3.3, 3.35], ("cms19_T",))
+                defVar(ds, "cms19_P", [9.0, 10.0], ("cms19_P",))
+                defVar(ds, "cms19_rho", [2.212072 2.797977; 2.180734 2.786829], ("cms19_T", "cms19_P"))
+                defVar(ds, "vdw_T", 10.0 .^ [3.3, 3.35], ("vdw_T",))
+                defVar(ds, "vdw_P", [9.0, 10.0], ("vdw_P",))
+                defVar(ds, "vdw_rho", fill(2.0, 2, 2), ("vdw_T", "vdw_P"))
             end
-            gas = species.load_gas(dir, "He", true, true; check_integrity=false, helium_table=true)
+            for off in (load(dir), load(dir; helium_table=false))
+                @test off.eos == species.EOS_VDW
+                @test isapprox(density.calc_rho_gas(2000.0, 1e10, off), 100.0; rtol=1e-12)
+            end
+            @test load(dir; real_gas=false, helium_table=true).eos == species.EOS_IDEAL
+
+            gas = load(dir; helium_table=true)
             @test !gas.fail && gas.eos == species.EOS_CMS19
-            rho = density.calc_rho_gas(2000.0, 1e10, gas)
-            @test isapprox(rho, 627.7; rtol=2e-3)
-            # The Van der Waals law gives a quarter of that
-            @test rho > 3.9 * density.calc_rho_gas(2000.0, 1e10, vdw)
-            # Density rises with pressure and falls with temperature
-            @test density.calc_rho_gas(2000.0, 2e9, gas) > density.calc_rho_gas(2000.0, 1e9, gas)
-            @test density.calc_rho_gas(2200.0, 1e10, gas) < rho
+            # Linear in T and log10 P on log10 density, worked by hand: at a node of P, and between all nodes
+            @test isapprox(density.calc_rho_gas(2000.0, 1e10, gas), 627.71; rtol=1e-4)
+            @test isapprox(density.calc_rho_gas(2120.0, 3e9, gas), 302.3; rtol=1e-3)
+            # Density falls with temperature, and is 4 times the Van der Waals value at 1e10 Pa
+            @test density.calc_rho_gas(2200.0, 1e10, gas) < density.calc_rho_gas(2000.0, 1e10, gas)
+            @test density.calc_rho_gas(2000.0, 1e10, gas) > 3.9 * density.calc_rho_gas(2000.0, 1e10, vdw)
+        end
+
+        # The setting reaches the loader from setup!. A shipped file without a table refuses it.
+        with_logger(MinLevelLogger(current_logger(), Test.Logging.Error+1)) do
+            for on in (nothing, false, true)
+                atmos = atmosphere.Atmos_t()
+                extra = isnothing(on) ? (;) : (; helium_table=on)
+                good = atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, "greygas", 1e4, 1.0, 0.0, 65.0, 2000.0,
+                                         10.0, 1e7, 20, 1e3, 1e-5, Dict("H2" => 0.8, "He" => 0.2), "";
+                                         extra...)
+                he = atmos.gas_dat["He"]
+                @test good == !he.fail
+                @test on === true ? (he.fail || he.eos == species.EOS_CMS19) : (he.eos == species.EOS_VDW)
+            end
         end
     end
 

@@ -556,6 +556,7 @@ function init_atmos(OUT_DIR::String, IO_DIR::String)
                                     flag_cloud        = cfg["physics"]["cloud"],
                                     overlap_method    = cfg["physics"]["overlap_method"],
                                     real_gas          = cfg["physics"]["real_gas"],
+                                    helium_table      = get(cfg["physics"], "helium_table", false),
                                     thermo_functions  = cfg["physics"]["thermo_funct"],
                                     use_all_vols      = true,
                                     surf_roughness=cfg["planet"]["roughness"],
