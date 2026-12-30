@@ -168,13 +168,15 @@ module species
     - `tmp_dep::Bool`           enable temperature-dependent thermodynamic evaluations?
     - `real_gas::Bool`          use a real-gas EOS if available
     - `check_integrity::Bool`   check the integrity of the data file
+    - `helium_table::Bool`      use the CMS19 table for helium instead of Van der Waals
 
     Returns:
     - `gas::Gas_t`              struct containing gas data
     """
     function load_gas(thermo_dir::String, formula::String,
                             tmp_dep::Bool, real_gas::Bool;
-                            check_integrity::Bool=true)::Gas_t
+                            check_integrity::Bool=true,
+                            helium_table::Bool=false)::Gas_t
 
         @debug ("Loading data for gas $formula")
 
@@ -332,6 +334,17 @@ module species
                         else
                             @warn("Could not find CMS19 table for H2 equation of state")
                             @warn("    Using ideal gas EOS for H2")
+                        end
+                    end
+
+                    # use cms19 EOS for helium, only if requested
+                    if (formula == "He") && helium_table
+                        if haskey(ds, "cms19_T")
+                            gas.eos = EOS_CMS19
+                        else
+                            @warn("Could not find CMS19 table for He equation of state")
+                            gas.fail = true
+                            return gas
                         end
                     end
 
