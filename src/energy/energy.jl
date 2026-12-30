@@ -118,12 +118,11 @@ module energy
     of the prescribed flux.
 
     Layer weights scale as G * ΔP / P for pressure weighting and G * ΔP / g
-    for mass weighting. The weights are normalised so that the cumulative
-    flux at the bottom matches the prescribed flux, accounting for the
-    internal flux sign convention.
+    for mass weighting. The weights are normalised over the model grid.
 
-    This flux is integrated from the TOA downwards to obtain the cumulative
-    flux at each cell edge, representing energy being deposited into the atmosphere.
+    For atmospheric deposition, the auxiliary flux is accumulated from the
+    bottom upwards, with zero flux at the lower boundary. The heating in
+    layer i is flux_deep[i+1] - flux_deep[i].
 
     Arguments:
     - `atmos::Atmos_t`          the atmosphere struct instance to be used.
@@ -183,15 +182,15 @@ module energy
         # Shift the exponent to avoid underflow for narrow profiles
         peak = maximum(log_G)
 
-        # Accumulate the relative layer weights from the top down
+        # Accumulate the relative layer weights from the bottom up
         D = atmos.flux_deep
-        for j in eachindex(atmos.p)
+        for j in reverse(eachindex(atmos.p))
             dp = atmos.pl[j+1] - atmos.pl[j]
-            D[j+1] = D[j] + exp(log_G[j] - peak) * (dp / divisor[j])
+            D[j] = D[j+1] + exp(log_G[j] - peak) * (dp / divisor[j])
         end
 
         # Normalise the cumulative profile over the grid
-        total_weight = D[end]
+        total_weight = D[1]
         if !isfinite(total_weight) || total_weight <= 0.0
             @warn "Invalid deep heating weight sum: $total_weight"
             fill!(D, 0.0)

@@ -295,12 +295,18 @@ end
 
         for (i, atm) in enumerate(globe.atmos_arr)
 
-            @test energy.deep_heating!(atm)
+            @test energy.calc_fluxes!(atm; deep=true, calc_hr=true)
 
-            @test isapprox(atm.flux_deep[1], 0.0; atol=1e-12)
+            @test isapprox(atm.flux_deep[end], 0.0; atol=1e-12)
 
             # Integrate the layer heating
-            integrated_flux[i] = -sum(diff(atm.flux_deep))
+            integrated_flux[i] = sum(atm.flux_dif)
+
+            # Check the direction of the temperature tendency
+            q = globe.redist_flux[i]
+            @test all(isfinite, atm.heating_rate)
+            @test all(q .* atm.heating_rate .>= 0.0)
+            @test any(q .* atm.heating_rate .> 0.0)
 
             @test isapprox(integrated_flux[i], globe.redist_flux[i];
                            rtol=1e-10, atol=1e-12)
@@ -309,7 +315,7 @@ end
             z = log10.(atm.p ./ globe.redist_Pmid[i]) ./ globe.redist_Pwid[i]
             w = exp.(-0.5 .* z.^2) .* diff(atm.pl) ./ atm.p
 
-            @test isapprox(-diff(atm.flux_deep),
+            @test isapprox(diff(atm.flux_deep),
                            globe.redist_flux[i] .* w ./ sum(w);
                            rtol=1e-10, atol=1e-12)
         end
@@ -333,7 +339,7 @@ end
         for (i, atm) in enumerate(globe.atmos_arr)
             @test energy.deep_heating!(atm)
 
-            integrated_flux[i] = -sum(diff(atm.flux_deep))
+            integrated_flux[i] = sum(diff(atm.flux_deep))
 
             @test isapprox(integrated_flux[i], globe.redist_flux[i];
                             rtol=1e-10, atol=1e-12)

@@ -46,14 +46,18 @@ end
                 method, "clamp", "abs"
             )
 
-            @test energy.deep_heating!(atmos)
+            @test energy.calc_fluxes!(atmos; deep=true)
 
-            @test isapprox(atmos.flux_deep[1], 0.0; atol=1e-12)
+            @test isapprox(atmos.flux_deep[end], 0.0; atol=1e-12)
 
-            @test isapprox(-atmos.flux_deep[end], 10.0;
+            @test isapprox(-atmos.flux_deep[1], 10.0;
                             rtol=1e-10, atol=1e-12)
 
             @test all(isfinite, atmos.flux_deep)
+
+            # Positive atmospheric heating must give a positive energy source
+            @test isapprox(sum(atmos.flux_dif), 10.0;
+                            rtol=1e-10, atol=1e-12)
 
             # Check the weighting used by each method
             z = log10.(atmos.p ./ 1.0e5) ./ 4.0
@@ -62,7 +66,7 @@ end
             divisor = method == "pressure" ? atmos.p : atmos.g
             w = G .* diff(atmos.pl) ./ divisor
 
-            @test isapprox(-diff(atmos.flux_deep),
+            @test isapprox(diff(atmos.flux_deep),
                             10.0 .* w ./ sum(w);
                             rtol=1e-10, atol=1e-12)
 
@@ -91,7 +95,8 @@ end
             @test ok
             @test energy.deep_heating!(atmos)
             @test all(isfinite, atmos.flux_deep)
-            @test isapprox(-atmos.flux_deep[end], 7.0; atol=1e-10)
+            @test isapprox(-atmos.flux_deep[1], 7.0; atol=1e-10)
+            @test iszero(atmos.flux_deep[end])
         end
 
         atmosphere.deallocate!(atmos)
@@ -106,10 +111,10 @@ end
                                             "mass", "clamp", "rel")
         @test ok
 
-        energy.deep_heating!(atmos)
-        @test isapprox(atmos.flux_deep[end], -100.0; rtol=1e-6, atol=1e-8)
-        @test all(diff(atmos.flux_deep) .<= 0.0)
-        @test atmos.flux_deep[1] == 0.0
+        @test energy.deep_heating!(atmos)
+        @test isapprox(atmos.flux_deep[1], -100.0; rtol=1e-6, atol=1e-8)
+        @test all(diff(atmos.flux_deep) .>= 0.0)
+        @test iszero(atmos.flux_deep[end])
 
         atmosphere.deallocate!(atmos)
     end
@@ -124,6 +129,7 @@ end
         @test ok
 
         energy.calc_fluxes!(atmos; deep=true)
+        @test all(iszero, atmos.flux_dif)
         @test all(isapprox.(atmos.flux_deep, -250.0; rtol=0.0, atol=1e-10))
 
         diff = atmos.flux_deep .- atmos.flux_tot

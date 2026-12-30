@@ -16,10 +16,16 @@ The deposited flux $F_{\text{total}}$ is set by the `physics.deep_heating.power_
 Setting `power_mode = "off"` disables deep heating entirely.
 
 Two normalisation conventions are available for distributing $F_{\text{total}}$ across levels, selected via `norm_method`:
-* `pressure`: the deposition rate $dF/dP$ follows the Gaussian profile directly, as written above, and is integrated over pressure from the TOA downwards.
+* `pressure`: the deposition rate $dF/dP$ follows the profile given above.
 * `mass`: the profile is instead normalised so that the flux deposited in each layer is weighted by that layer's column mass $dm = dp/g$, ensuring that $\sum_l \varepsilon_l \, dm_l = F_{\text{total}}$ exactly regardless of the local gravity profile. This is the more physically appropriate choice for a heating rate expressed per unit mass (e.g. tidal or radiogenic heating), since it is insensitive to the level spacing chosen in pressure.
 
 If the requested deposition pressure $P_0$ lies outside the model domain (i.e. below the surface or above the TOA), the `domain` option controls how this is handled: `clamp` restricts $P_0$ to lie within $[p_\text{toa}, p_\text{boa}]$, while `boundary_flux` instead applies $F_{\text{total}}$ as a uniform flux entering through the base of the domain, bypassing the Gaussian profile altogether. In [multicolumn mode](@ref "Multicolumn and global mode"), redistribution follows the Gaussian profile when the deposition pressure lies strictly inside the atmosphere and is applied as a boundary flux otherwise.
+
+For either normalisation, AGNI accumulates `flux_deep` upwards from zero at the lower boundary for heat deposited within the atmosphere. Since layer indices increase downwards, the heat input to layer `i` is `flux_deep[i+1] - flux_deep[i]`.
+
+![Deep heating rates and fluxes before and after correcting the accumulation direction](fig_deep_heating.png)
+
+Both runs prescribe +10 W/m² centred at 1 bar. Accumulating from the top down made the layer differences negative, so the source cooled the atmosphere. Accumulating from the bottom up gives positive heating throughout the column. The left panel shows only the contribution of `flux_deep` to `heating_rate`.
 
 ## Bibliography for this page
 
