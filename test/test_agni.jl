@@ -513,29 +513,53 @@ end
     end
 end
 
-# The optional `physics.helium_table` key must reach the gas data. A shipped `He.nc` without a
-# table refuses the request, and one with a table is named in the output file.
+# The optional `physics.helium_table` key must reach the gas data and the output file. The data
+# folder of the test has a `He.nc` with a table of 1 kg m-3 everywhere, or without any table.
 @testset "agni_from_config_helium_table" begin
-    for on in (nothing, false, true)
-        cfg = _minimal_greygas_cfg()
-        cfg["execution"]["solver"] = "none"
-        cfg["plots"]["contribution"] = false
-        cfg["composition"]["vmr_dict"] = Dict("H2" => 0.8, "He" => 0.2)
-        cfg["physics"]["real_gas"] = true
-        isnothing(on) || (cfg["physics"]["helium_table"] = on)
-        logs, ok = Test.collect_test_logs() do
-            AGNI.run_from_config(cfg)
+    res = mktempdir()
+    thermo = mkpath(joinpath(res, "thermodynamics"))
+    shipped = joinpath(AGNI_CORE_ROOT, "res", "thermodynamics")
+    for f in filter(!startswith("He.nc"), readdir(shipped))
+        symlink(joinpath(shipped, f), joinpath(thermo, f))
+    end
+
+    for table in (false, true)
+        NCDataset(joinpath(thermo, "He.nc"), "c") do ds
+            defVar(ds, "created", AGNI.species.MIN_DATA_VERSION, ())
+            defVar(ds, "mmw", 4.0026e-3, ())
+            defVar(ds, "JANAF", "He", ())
+            if table
+                defVar(ds, "cms19_T", [100.0, 5000.0], ("cms19_T",))
+                defVar(ds, "cms19_P", [0.0, 6.0, 11.0], ("cms19_P",))
+                defVar(ds, "cms19_rho", zeros(2, 3), ("cms19_T", "cms19_P"))
+            end
         end
-        refused = any(occursin("helium_table", string(l.message)) for l in logs if l.level == Logging.Warn)
-        if on === true
-            @test ok == !refused
-        else
-            @test ok && !refused
-        end
-        if ok
+        write(joinpath(thermo, "He.nc.chk"), AGNI.blake.hash_file(joinpath(thermo, "He.nc")))
+
+        rho_ground = Float64[]
+        for on in (nothing, false, true)
+            cfg = _minimal_greygas_cfg()
+            cfg["files"]["res_dir"] = res
+            cfg["execution"]["solver"] = "none"
+            cfg["plots"]["contribution"] = false
+            cfg["composition"]["vmr_dict"] = Dict("He" => 1.0)
+            cfg["physics"]["real_gas"] = true
+            isnothing(on) || (cfg["physics"]["helium_table"] = on)
+            logs, ok = Test.collect_test_logs() do
+                AGNI.run_from_config(cfg)
+            end
+            @test ok == (table || on !== true)
+            ok || continue
             NCDataset(joinpath(cfg["files"]["output_dir"], "atm.nc")) do ds
                 @test haskey(ds, "helium_table") == (on === true)
+                push!(rho_ground, ds["density"][end])
             end
+        end
+        @test rho_ground[1] == rho_ground[2]
+        if table
+            # 10 bar at 350 K: 1 kg m-3 from the table, 1.4 from the ideal gas law
+            @test isapprox(rho_ground[3], 1.0; rtol=1e-6)
+            @test rho_ground[1] > 1.2
         end
     end
 end

@@ -500,25 +500,12 @@ const lookup_rho = AGNI.consts._lookup_rho
             gas = load(dir; helium_table=true)
             @test !gas.fail && gas.eos == species.EOS_CMS19
             # Linear in T and log10 P on log10 density, worked by hand: at a node of P, and between all nodes
-            @test isapprox(density.calc_rho_gas(2000.0, 1e10, gas), 627.71; rtol=1e-4)
+            rho = density.calc_rho_gas(2000.0, 1e10, gas)
+            @test isapprox(rho, 627.71; rtol=1e-4)
             @test isapprox(density.calc_rho_gas(2120.0, 3e9, gas), 302.3; rtol=1e-3)
             # Density falls with temperature, and is 4 times the Van der Waals value at 1e10 Pa
-            @test density.calc_rho_gas(2200.0, 1e10, gas) < density.calc_rho_gas(2000.0, 1e10, gas)
-            @test density.calc_rho_gas(2000.0, 1e10, gas) > 3.9 * density.calc_rho_gas(2000.0, 1e10, vdw)
-        end
-
-        # The setting reaches the loader from setup!. A shipped file without a table refuses it.
-        with_logger(MinLevelLogger(current_logger(), Test.Logging.Error+1)) do
-            for on in (nothing, false, true)
-                atmos = atmosphere.Atmos_t()
-                extra = isnothing(on) ? (;) : (; helium_table=on)
-                good = atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, "greygas", 1e4, 1.0, 0.0, 65.0, 2000.0,
-                                         10.0, 1e7, 20, 1e3, 1e-5, Dict("H2" => 0.8, "He" => 0.2), "";
-                                         extra...)
-                he = atmos.gas_dat["He"]
-                @test good == !he.fail
-                @test on === true ? (he.fail || he.eos == species.EOS_CMS19) : (he.eos == species.EOS_VDW)
-            end
+            @test density.calc_rho_gas(2200.0, 1e10, gas) < rho
+            @test rho > 3.9 * density.calc_rho_gas(2000.0, 1e10, vdw)
         end
     end
 
