@@ -529,7 +529,7 @@ end
         logs, ok = Test.collect_test_logs() do
             withenv(() -> AGNI.run_from_config(cfg), "AGNI_DIR_thermodynamics" => thermo)
         end
-        ok || return nothing
+        ok || return NaN, "refused"
         NCDataset(joinpath(cfg["files"]["output_dir"], "atm.nc")) do ds
             return ds["density"][end], (haskey(ds, "helium_table") ? ds["helium_table"][] : 'n')
         end
@@ -558,13 +558,13 @@ end
             @test isapprox(rho, 1.0; rtol=1e-10)
             @test flag == 'y'
         else
-            @test isnothing(run_helium(true))
+            @test run_helium(true)[2] == "refused"
         end
     end
 
     # Only true and false are valid
     for wrong in ("false", 1)
-        @test isnothing(run_helium(wrong))
+        @test run_helium(wrong)[2] == "refused"
     end
 end
 
