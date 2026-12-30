@@ -453,6 +453,58 @@ const lookup_rho = AGNI.consts._lookup_rho
 
 
     # -------------
+    # Helium: the table is used only on request, and replaces the Van der Waals limit of 168 kg/m3
+    # -------------
+    @testset "helium_table_replaces_vdw_only_on_request" begin
+        thermo = "$RES_DIR/thermodynamics/"
+        vdw = species.load_gas(thermo, "He", true, true)
+        @test vdw.eos == species.EOS_VDW
+        @test density.calc_rho_gas(2000.0, 1e11, vdw) < vdw.mmw / 2.38e-5     # molar mass over b
+
+        # A file without the table is refused, since the density would silently stay as it was
+        with_logger(MinLevelLogger(current_logger(), Test.Logging.Error+1)) do
+            mktempdir() do dir
+                NCDataset(joinpath(dir, "He.nc"), "c") do ds
+                    defVar(ds, "created", species.MIN_DATA_VERSION, ())
+                    defVar(ds, "mmw", vdw.mmw, ())
+                    defVar(ds, "JANAF", "He", ())
+                end
+                @test species.load_gas(dir, "He", true, true; check_integrity=false,
+                                       helium_table=true).fail
+                @test !species.load_gas(dir, "He", true, true; check_integrity=false).fail
+                # Without real gases, and for other gases, the setting has no effect
+                @test species.load_gas(dir, "He", true, false; check_integrity=false,
+                                       helium_table=true).eos == species.EOS_IDEAL
+            end
+        end
+        h2 = species.load_gas(thermo, "H2", true, true; helium_table=true)
+        @test h2.eos == species.EOS_CMS19
+
+        # A file with a table: 4 nodes of Chabrier et al. (2019) at 1995 and 2239 K, 1e9 and 1e10 Pa
+        mktempdir() do dir
+            path = cp(realpath(joinpath(thermo, "He.nc")), joinpath(dir, "He.nc"))
+            chmod(path, 0o644)
+            NCDataset(path, "a") do ds
+                if !haskey(ds, "cms19_T")
+                    defVar(ds, "cms19_T", 10.0 .^ [3.3, 3.35], ("cms19_T",))
+                    defVar(ds, "cms19_P", [9.0, 10.0], ("cms19_P",))
+                    defVar(ds, "cms19_rho", [2.212072 2.797977; 2.180734 2.786829], ("cms19_T", "cms19_P"))
+                end
+            end
+            gas = species.load_gas(dir, "He", true, true; check_integrity=false, helium_table=true)
+            @test !gas.fail && gas.eos == species.EOS_CMS19
+            rho = density.calc_rho_gas(2000.0, 1e10, gas)
+            @test isapprox(rho, 627.7; rtol=2e-3)
+            # The Van der Waals law gives a quarter of that
+            @test rho > 3.9 * density.calc_rho_gas(2000.0, 1e10, vdw)
+            # Density rises with pressure and falls with temperature
+            @test density.calc_rho_gas(2000.0, 2e9, gas) > density.calc_rho_gas(2000.0, 1e9, gas)
+            @test density.calc_rho_gas(2200.0, 1e10, gas) < rho
+        end
+    end
+
+
+    # -------------
     # Test that calc_rho_gas's vapour/condensed branch test uses the evaluation
     # pressure (total pressure, under Amagat's law) rather than a species' partial
     # pressure.
