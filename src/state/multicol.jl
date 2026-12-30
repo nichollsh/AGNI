@@ -449,15 +449,15 @@ module multicol
 
             # Check the prescribed flux in each column
             if length(D) != atm.nlev_l || !all(isfinite, D) ||
-               !isapprox(-D[end], globe.redist_flux[i]; rtol=1e-10, atol=1e-12)
+                !isapprox(-D[1], globe.redist_flux[i]; rtol=1e-10, atol=1e-12)
                 @warn "Invalid redistribution flux in column $i"
                 return false
             end
 
             # Area-weighted atmospheric and boundary contributions
             a = globe.area_fraction[i]
-            air[i] = a * (D[1] - D[end])
-            boundary[i] = -a * D[1]
+            air[i] = a * (D[end] - D[1])
+            boundary[i] = -a * D[end]
         end
 
         # Check global conservation

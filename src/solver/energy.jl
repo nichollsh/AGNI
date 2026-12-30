@@ -147,12 +147,11 @@ module solve_energy
         elseif (sol_type == 3)
 
             # Energy balance for each layer:
-            # At equilibrium, heating deposited in a layer equals net flux divergence.
-            # flux_dif = flux_tot[i+1] - flux_tot[i] (positive = cooling)
+            # At equilibrium, the net heating of each layer is zero.
+            # flux_dif = flux_tot[i+1] - flux_tot[i] (positive = heating)
             resid[1:end-1] .= atmos.flux_dif[1:end]
 
-            # TOA boundary: total upward flux = internal + deep heating from below
-            # flux_deep[end] is the total heating flux entering from below the domain
+            # BOA boundary: total upward flux equals the prescribed internal flux
             resid[end] = atmos.flux_tot[end] - atmos.flux_int
         elseif (sol_type == 4)
             # Same energy balance as sol_type=3
