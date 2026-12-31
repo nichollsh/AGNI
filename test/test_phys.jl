@@ -483,6 +483,77 @@ const lookup_rho = AGNI.consts._lookup_rho
 
 
     # -------------
+    # Helium: the table is used only on request, and replaces the Van der Waals limit of 168 kg/m3
+    # -------------
+    @testset "helium_table_replaces_vdw_only_on_request" begin
+        thermo = "$RES_DIR/thermodynamics/"
+        load(dir; gas="He", real_gas=true, kwargs...) = species.load_gas(dir, gas, true, real_gas; check_integrity=false, kwargs...)
+        vdw = load(thermo)
+        @test vdw.eos == species.EOS_VDW
+        @test density.calc_rho_gas(2000.0, 1e11, vdw) < vdw.mmw / 2.38e-5     # molar mass over b of He [m3 mol-1]
+
+        # Other gases ignore the setting
+        n2 = load(thermo; gas="N2", helium_table=true)
+        @test !n2.fail && n2.eos == species.EOS_VDW
+
+        mktempdir() do dir
+            path = joinpath(dir, "He.nc")
+            # Another density must not replace the table silently: no file, then a file without a table
+            with_logger(MinLevelLogger(current_logger(), Test.Logging.Error+1)) do
+                @test load(dir; helium_table=true).fail
+                @test !load(dir).fail
+                NCDataset(path, "c") do ds
+                    defVar(ds, "created", species.MIN_DATA_VERSION, ())
+                    defVar(ds, "mmw", vdw.mmw, ())
+                    defVar(ds, "JANAF", "He", ())
+                end
+                @test load(dir; helium_table=true).fail
+                @test !load(dir).fail
+            end
+
+            # 4 nodes of Chabrier et al. (2019) at 1995 and 2239 K, 1e9 and 1e10 Pa [log10 kg m-3],
+            # and a Van der Waals table of 100 kg m-3
+            NCDataset(path, "a") do ds
+                defVar(ds, "cms19_T", 10.0 .^ [3.3, 3.35], ("cms19_T",))
+                defVar(ds, "cms19_P", [9.0, 10.0], ("cms19_P",))
+                defVar(ds, "cms19_rho", [2.212072 2.797977; 2.180734 2.786829], ("cms19_T", "cms19_P"))
+                defVar(ds, "vdw_T", 10.0 .^ [3.3, 3.35], ("vdw_T",))
+                defVar(ds, "vdw_P", [9.0, 10.0], ("vdw_P",))
+                defVar(ds, "vdw_rho", fill(2.0, 2, 2), ("vdw_T", "vdw_P"))
+            end
+            for off in (load(dir), load(dir; helium_table=false))
+                @test off.eos == species.EOS_VDW
+                @test isapprox(density.calc_rho_gas(2000.0, 1e10, off), 100.0; rtol=1e-12)
+            end
+            ideal = load(dir; real_gas=false, helium_table=true)
+            @test !ideal.fail && ideal.eos == species.EOS_IDEAL
+
+            gas = load(dir; helium_table=true)
+            @test !gas.fail && gas.eos == species.EOS_CMS19
+            # Linear in T and log10 P on log10 density, worked by hand: at a node of P, and between all nodes
+            rho = density.calc_rho_gas(2000.0, 1e10, gas)
+            @test isapprox(rho, 627.71; rtol=1e-4)
+            @test isapprox(density.calc_rho_gas(2120.0, 3e9, gas), 302.3; rtol=1e-3)
+            # A table on (P, T) in place of (T, P) is refused
+            NCDataset(joinpath(mkpath(joinpath(dir, "swapped")), "He.nc"), "c") do ds
+                defVar(ds, "created", species.MIN_DATA_VERSION, ())
+                defVar(ds, "mmw", vdw.mmw, ())
+                defVar(ds, "JANAF", "He", ())
+                defVar(ds, "cms19_T", [100.0, 5000.0], ("cms19_T",))
+                defVar(ds, "cms19_P", [0.0, 6.0, 11.0], ("cms19_P",))
+                defVar(ds, "cms19_rho", zeros(3, 2), ("cms19_P", "cms19_T"))
+            end
+            with_logger(MinLevelLogger(current_logger(), Test.Logging.Error+1)) do
+                @test load(joinpath(dir, "swapped"); helium_table=true).fail
+            end
+            # Density falls with temperature, and is 4 times the Van der Waals value at 1e10 Pa
+            @test density.calc_rho_gas(2200.0, 1e10, gas) < rho
+            @test rho > 3.9 * density.calc_rho_gas(2000.0, 1e10, vdw)
+        end
+    end
+
+
+    # -------------
     # Test that calc_rho_gas's vapour/condensed branch test uses the evaluation
     # pressure (total pressure, under Amagat's law) rather than a species' partial
     # pressure.

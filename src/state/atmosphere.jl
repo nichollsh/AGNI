@@ -75,6 +75,7 @@ module atmosphere
     const CFG_cloud_alpha::Float64      = 0.01
     const CFG_aerosol_r::Float64        = 1e-7 # typically ~100 nm
     const CFG_real_gas::Bool            = true
+    const CFG_helium_table::Bool        = false
     const CFG_demixing::Bool            = false
     const CFG_chem::Bool                = false
     const CFG_thermo_functions::Bool    = true
@@ -716,6 +717,7 @@ module atmosphere
     - `evap_efficiency::Float64`        re-evaporatione efficiency compared to saturating amount
     - `coldtrap::Bool`                  keep the cold-trapping effect of condensation on gas mixing ratios
     - `real_gas::Bool`                  use real gas EOS where possible
+    - `helium_table::Bool`              use tabulated helium density instead of Van der Waals, needs `real_gas`
     - `thermo_functions::Bool`          use temperature-dependent thermodynamic properties
     - `use_all_gases::Bool`             store information on all supported gases, incl those not provided in cfg
     - `use_all_vols::Bool`              store information on all supported VOLATILE gases, neglecting rock vapours
@@ -806,6 +808,7 @@ module atmosphere
 
                     coldtrap::Bool =            CFG_coldtrap,
                     real_gas::Bool =            CFG_real_gas,
+                    helium_table::Bool =        CFG_helium_table,
                     demixing::Bool =            CFG_demixing,
                     thermo_functions::Bool =    CFG_thermo_functions,
                     use_all_gases::Bool =       CFG_use_all_gases,
@@ -1504,7 +1507,8 @@ module atmosphere
         for g in atmos.gas_names
             atmos.gas_dat[g] = species.load_gas(atmos.THERMO_DIR, g,
                                                 atmos.thermo_funct, atmos.real_gas;
-                                                check_integrity=check_integrity)
+                                                check_integrity=check_integrity,
+                                                helium_table=helium_table)
 
             if atmos.gas_dat[g].fail
                 @error "Problem when loading thermodynamic data"

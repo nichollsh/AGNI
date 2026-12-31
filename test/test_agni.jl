@@ -1,6 +1,7 @@
 using Test
 using AGNI
 using Logging
+using NCDatasets
 
 const AGNI_CORE_ROOT = abspath(joinpath(dirname(abspath(@__FILE__)), "../"))
 const AGNI_CORE_TEST_CFG = joinpath(AGNI_CORE_ROOT, "test", "test.toml")
@@ -523,6 +524,61 @@ function _solver_cfg(; options...)
     cfg["plots"]["at_runtime"] = false
     merge!(cfg["execution"], Dict(string(k) => v for (k, v) in options))
     return cfg
+end
+
+# The optional `physics.helium_table` key must reach the gas data and the output file. The helium
+# file of the test has a Van der Waals density of 2 kg m-3, and a table of 1 kg m-3 or none.
+@testset "agni_from_config_helium_table" begin
+    thermo = mktempdir()
+    path = joinpath(thermo, "He.nc")
+
+    function run_helium(on)
+        cfg = _minimal_greygas_cfg()
+        cfg["execution"]["solver"] = "none"
+        cfg["plots"]["contribution"] = false
+        cfg["composition"]["vmr_dict"] = Dict("He" => 1.0)
+        cfg["physics"]["real_gas"] = true
+        isnothing(on) || (cfg["physics"]["helium_table"] = on)
+        logs, ok = Test.collect_test_logs() do
+            withenv(() -> AGNI.run_from_config(cfg), "AGNI_DIR_thermodynamics" => thermo)
+        end
+        ok || return NaN, "refused"
+        NCDataset(joinpath(cfg["files"]["output_dir"], "atm.nc")) do ds
+            return ds["density"][end], (haskey(ds, "helium_table") ? ds["helium_table"][] : 'n')
+        end
+    end
+
+    for table in (false, true)
+        NCDataset(path, "c") do ds
+            defVar(ds, "created", AGNI.species.MIN_DATA_VERSION, ())
+            defVar(ds, "mmw", 4.0026e-3, ())
+            defVar(ds, "JANAF", "He", ())
+            for (law, rho) in (table ? (("vdw", 2.0), ("cms19", 1.0)) : (("vdw", 2.0),))
+                defVar(ds, law*"_T", [100.0, 5000.0], (law*"_T",))
+                defVar(ds, law*"_P", [0.0, 6.0, 11.0], (law*"_P",))
+                defVar(ds, law*"_rho", fill(log10(rho), 2, 3), (law*"_T", law*"_P"))
+            end
+        end
+        write(path*".chk", AGNI.blake.hash_file(path))
+
+        for on in (nothing, false)
+            rho, flag = run_helium(on)
+            @test isapprox(rho, 2.0; rtol=1e-10)
+            @test flag == 'n'
+        end
+        if table
+            rho, flag = run_helium(true)
+            @test isapprox(rho, 1.0; rtol=1e-10)
+            @test flag == 'y'
+        else
+            @test run_helium(true)[2] == "refused"
+        end
+    end
+
+    # Only true and false are valid
+    for wrong in ("false", 1)
+        @test run_helium(wrong)[2] == "refused"
+    end
 end
 
 # The optional `execution.broyden` key must reach the solver: when enabled, solver steps

@@ -261,6 +261,7 @@ module AGNI
         metallicities::Dict{String, Float64}= Dict{String, Float64}()
         transparent::Bool                   = false
         real_gas::Bool                      = atmosphere.CFG_real_gas
+        helium_table::Bool                  = atmosphere.CFG_helium_table
 
         # transparent atmosphere?
         if haskey(cfg["composition"], "transparent")
@@ -283,6 +284,11 @@ module AGNI
             oceans  = Bool(cfg["physics"]["oceans"])
             condensates = cfg["composition"]["condensates"]
 
+            if !(get(cfg["physics"], "helium_table", false) isa Bool)
+                @error "Config: physics.helium_table must be true or false"
+                return false
+            end
+            helium_table = get(cfg["physics"], "helium_table", helium_table)
             if haskey(cfg["physics"], "coldtrap")
                 coldtrap = Bool(cfg["physics"]["coldtrap"])
             end
@@ -575,6 +581,7 @@ module AGNI
                                 overlap_method    = cfg["physics"]["overlap_method"],
                                 load_all_opacities = load_all_opacities,
                                 real_gas          = real_gas,
+                                helium_table      = helium_table,
                                 demixing          = demixing,
                                 thermo_functions  = cfg["physics"]["thermo_funct"],
                                 use_all_vols      = use_all_vols,
