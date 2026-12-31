@@ -6,6 +6,29 @@ It models a planetary atmosphere as a single column split into $N$ pressure leve
 
 Thermodynamic quantities (temperature, pressure, heat capacity, density, composition) are calculated at level-centres; energy fluxes are calculated at level-edges.
 
+## Spacing of the pressure levels
+
+The opacity of a gas rises with pressure, so a warm surface below a thin atmosphere cools the gas mostly within the last factor of 2 to 3 in pressure above it. Evenly spaced levels resolve this step with only 1 or 2 layers. The option `surf_level_density` concentrates the levels there. It sets the density of levels $D$, the number of levels per decade of pressure at the surface relative to that at the top.
+
+Let $x = \log_{10}(p/p_s) \leq 0$ be the distance to the surface in decades, with the surface pressure $p_s$. The number of levels per decade is proportional to
+
+$$n(x) = 1 + (D-1)\left[\tfrac{2}{9}\,S(x+3) + \tfrac{7}{9}\,S(x+0.6)\right], \qquad S(y) = \tfrac{1}{2}\left[1 + \tanh(y/0.2)\right].$$
+
+It has 3 zones with smooth edges:
+
+| Zone | Pressure | $n$ | $n$ for $D=5.5$ |
+|:-----|:---------|:----|:----------------|
+| Upper atmosphere | below $p_s/1000$ | $1$ | 1 |
+| Lower atmosphere | $p_s/1000$ to $p_s/4$ | $1 + \tfrac{2}{9}(D-1)$ | 2 |
+| Gas above the surface | $p_s/4$ to $p_s$ | $D$ | 5.5 |
+
+The factors 2/9 and 7/9 make the lower atmosphere twice as dense as the upper one for $D=5.5$. Each level keeps its fraction of the integral of $n$ over the column. The pressures at the top and at the surface stay the same, and so does the thin deepest layer, from whose upper edge the code measures $x$. The positions depend only on $p_s$, the top pressure $p_t$, `num_levels` and $D$, and the zones move with $p_s$.
+
+- **Number of levels.** The dense zones take levels from the upper atmosphere, where a layer becomes thicker by the factor $1 + 1.13\,(D-1)/R$, with $R = \log_{10}(p_s/p_t) > 4$. Raise `num_levels` by the same factor to keep the resolution of the upper atmosphere. For 10 bar above a top at $10^{-10}$ bar and $D = 5.5$ it is 1.46, so 50 evenly spaced levels become about 72.
+- **Thin columns.** With a surface pressure of a few mbar and a top at $10^{-10}$ bar, the column still spans 7 to 8 decades and holds all 3 zones. A column of less than about 3 decades has no upper zone, and one of less than about 0.3 decades lies within the dense zone, so its spacing is even to about 3% for $D = 5.5$. A column of less than about 0.01 decades keeps the evenly spaced levels.
+- **Few or many levels.** The shape does not depend on `num_levels`. With 20 levels, $D = 5.5$ and 11 decades, an upper layer covers 0.88 decades of pressure and one above the surface 0.16. With 200 levels these are 0.081 and 0.015.
+- **Default.** $D = 1$ spaces the levels evenly.
+
 ## Physics overview
 
 AGNI accounts for the following energy transport processes:

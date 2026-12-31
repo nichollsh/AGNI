@@ -117,6 +117,7 @@ Parameters that tell the model what to do.
 | `max_steps     `  | Maximum number of steps the solver should take before giving up (typically <200). |
 | `max_runtime   `  | Maximum wall-clock runtime [s] before giving up. |
 | `num_levels    `  | Number of model levels. Typically ~40, and ideally less than 80.  |
+| `surf_level_density`  | Density of levels in log pressure at the surface, relative to the top of the model, from 1 to 20 (optional, default 1: evenly spaced). See [Spacing of the pressure levels](@ref). |
 | `converge_atol `  | Convergence criterion absolute tolerance [W m$^{-2}$]. |
 | `converge_rtol `  | Convergence criterion relative tolerance [dimensionless]. |
 | `converge_type `  | Definition of convergence criterion (1: cost function, 2: median resid, 3: mean resid). |

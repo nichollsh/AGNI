@@ -218,4 +218,39 @@ CONFIG_PATH     = joinpath(TEST_DIR,"test.toml")
         end
         @test test_check
     end
+
+    # Thin and hot column of 73 bar, with nearly as much starlight as it radiates. The gas cools
+    # just above the surface, so the net flux needs levels there. The reference is a finer grid.
+    @testset "concentrated_levels_match_the_flux_of_a_finer_grid" begin
+
+        # Net flux [W m-2] at the top of the column, and its output file
+        function _solve_column(nlev, density, initial_state)
+            cfg = AGNI.open_config(CONFIG_PATH)
+            merge!(cfg["planet"], Dict("tmp_surf"=>2661.6, "instellation"=>1.653e6,
+                                        "radius"=>8.19e6, "gravity"=>12.3,
+                                        "albedo_s"=>0.1, "star_Teff"=>5630.0))
+            merge!(cfg["composition"], Dict("p_surf"=>72.6, "p_top"=>1e-10, "condensates"=>String[],
+                                        "vmr_dict"=>Dict("H2O"=>0.11, "H2"=>0.04, "S2"=>0.60,
+                                                            "SO2"=>0.21, "H2S"=>0.04)))
+            merge!(cfg["execution"], Dict("num_levels"=>nlev, "surf_level_density"=>density,
+                                        "initial_state"=>initial_state, "solution_type"=>1,
+                                        "converge_atol"=>0.5, "converge_rtol"=>1e-3,
+                                        "dx_max"=>300.0, "easy_start"=>false, "max_runtime"=>1500))
+            merge!(cfg["physics"], Dict("real_gas"=>true, "rainout"=>false, "oceans"=>false))
+            cfg["plots"] = Dict("at_runtime"=>false)
+            cfg["files"]["output_dir"] = joinpath(OUT_DIR, "levels_$nlev")
+            cfg["files"]["io_dir"]     = joinpath(OUT_DIR, "levels_$nlev", "io")
+            @test AGNI.run_from_config(cfg)
+            fpath = joinpath(OUT_DIR, "levels_$nlev", "atm.nc")
+            return Dataset(ds -> ds["fl_tot"][1], fpath), fpath
+        end
+
+        even, fpath = _solve_column(50,  1.0, ["iso", "2400"])
+        dense, _    = _solve_column(72,  5.5, ["ncdf", fpath])
+        fine, _     = _solve_column(120, 5.5, ["ncdf", fpath])
+        @test all(isfinite, (even, dense, fine))
+        @test fine > 0
+        @test isapprox(dense, fine; rtol=0.15)
+        @test !isapprox(even, fine; rtol=0.5)
+    end
 end

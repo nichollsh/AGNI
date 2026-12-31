@@ -561,6 +561,8 @@ function init_atmos(OUT_DIR::String, IO_DIR::String)
                                     use_all_vols      = true,
                                     surf_roughness=cfg["planet"]["roughness"],
                                     surf_windspeed=cfg["planet"]["wind_speed"],
+                                    surf_level_density = Float64(get(cfg["execution"], "surf_level_density",
+                                                                    atmosphere.CFG_surf_level_density)),
                                     mlt_asymptotic=mlt_asymptotic,
                                     fastchem_floor = fc_floor,
                                     fastchem_wellmixed = fc_wellmixed,

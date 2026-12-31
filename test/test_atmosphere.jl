@@ -534,8 +534,7 @@ end
     end
 
     # -----------------------------------------------------------------
-    # generate_pgrid!: only needs p_boa/p_toa/nlev_c/nlev_l set on the struct, so
-    # this is tested without calling setup!() or allocate!() at all.
+    # generate_pgrid! needs no setup!() and no allocate!(), only the fields set here.
     # -----------------------------------------------------------------
     @testset "generate_pgrid_low_pressure_ratio" begin
         atmos = atmosphere.Atmos_t()
@@ -543,6 +542,7 @@ end
         atmos.p_boa = 1.0  # ratio = 1.0, below PRESSURE_RATIO_MIN (1.0001)
         atmos.nlev_c = 10
         atmos.nlev_l = 11
+        atmos.surf_level_density = 1.0
         logs, _ = Test.collect_test_logs() do
             atmosphere.generate_pgrid!(atmos)
         end
@@ -557,6 +557,113 @@ end
         @test length(atmos.p) == 10
         @test length(atmos.pl) == 11
         @test issorted(atmos.pl; rev=false)  # increasing index -> increasing pressure
+    end
+
+    # Pressure grid for a surface pressure [Pa], number of levels and density of levels
+    function _pgrid(p_boa::Float64, nlev::Int64, density::Float64; p_toa::Float64=1e-5)
+        atmos = atmosphere.Atmos_t()
+        atmos.p_toa = p_toa
+        atmos.p_boa = p_boa
+        atmos.nlev_c = nlev
+        atmos.nlev_l = nlev + 1
+        atmos.surf_level_density = density
+        atmosphere.generate_pgrid!(atmos)
+        return atmos
+    end
+
+    # Every grid must be strictly ordered and keep the end pressures of the even grid [Pa]. The
+    # columns are Mars (6 mbar), a hot thin atmosphere (73 bar), 230 kbar, and columns with nearly
+    # equal end pressures (as in make_transparent!), where generate_pgrid! moves the top upwards.
+    @testset "concentrated_levels_are_ordered_and_keep_both_ends" begin
+        for (p_toa, p_boa) in ((1e-5, 6e2), (1e-5, 7.3e6), (1e-5, 2.3e10), (1e-5, 1.1e-5),
+                                (10.0, 10.0011), (1e5, 10.0^(5/0.9999)), (1e5, 1.001e5),
+                                (1e5, 1.2e5), (1e-140, 1e5)),
+                nlev in (15, 72, 200),
+                density in (1.0, 1.0+1e-12, 5.5, atmosphere.SURF_LEVEL_DENSITY_MAX)
+            atmos = _pgrid(p_boa, nlev, density; p_toa=p_toa)
+            even  = _pgrid(p_boa, nlev, 1.0;     p_toa=p_toa)
+            @test all(atmos.pl[1:end-1] .< atmos.p .< atmos.pl[2:end])
+            @test isapprox(atmos.pl[end], p_boa; rtol=1e-12)
+            @test isapprox(atmos.pl[end-1], even.pl[end-1]; rtol=1e-12)
+            @test isapprox(atmos.pl[1],     even.pl[1];     rtol=1e-6)
+            # generate_pgrid! sorts its levels at the end, so check the order before that too
+            if p_boa > 1.15*p_toa
+                x = log10.(even.pl)
+                atmosphere.concentrate_levels!(x, density)
+                @test all(diff(x) .> 0)
+                @test maximum(abs.(log10.(atmos.pl) .- x)) < 1e-6
+                @test isapprox(atmos.pl, even.pl; rtol=1e-9) == (density < 1.1)
+            elseif p_boa < 1.02*p_toa
+                @test atmos.pl == even.pl
+            end
+        end
+    end
+
+    # The count of levels per dex is 1 at the top and `density` at the surface, with 2/9 of the
+    # rise 3 dex and 7/9 of it 0.6 dex above the surface. Over a column of R dex its integral
+    # is R + (density-1) * (3*2/9 + 0.6*7/9), so the top layers grow by this number over R.
+    @testset "concentrated_levels_follow_the_density_profile" begin
+        even  = log10.(_pgrid(1e6, 200, 1.0).pl)
+        dense = log10.(_pgrid(1e6, 200, 5.5).pl)
+        R = 11.0
+        growth = (R + 4.5*(3*2/9 + 0.6*7/9)) / R
+        @test isapprox((dense[2]-dense[1]) / (even[2]-even[1]), growth; rtol=2e-3)
+        @test growth > 1.4  # guard: the top layers of an even grid are outside the tolerance
+
+        # Ratios between the top layer, one halfway between the steps, and one near the surface
+        layer(x) = (i = searchsortedlast(dense, 6.0+x); dense[i+1]-dense[i])
+        @test isapprox((dense[2]-dense[1]) / layer(-1.8), 1 + 4.5*2/9; rtol=1e-2)
+        @test isapprox((dense[2]-dense[1]) / (dense[end-3]-dense[end-4]), 5.5; rtol=2e-2)
+
+        # The density is halfway up a step at 0.6 dex, and S(-0.1) = 0.27 of it 0.1 dex higher up
+        S(y) = (1 + tanh(y/0.2)) / 2
+        for x in (-0.6, -0.7, -0.5)
+            i = searchsortedlast(dense, 6.0-1e-4*6.0+x)
+            x_mid = (dense[i]+dense[i+1])/2 - 6.0*(1-1e-4)
+            n = 1 + 4.5*(2/9 + 7/9*S(x_mid+0.6))
+            @test isapprox((dense[2]-dense[1]) / (dense[i+1]-dense[i]), n; rtol=1e-2)
+        end
+
+        # Shorter columns: one of 0.6 dex starts halfway up the last step, one of 0.3 dex near its end
+        for span in (0.6, 0.3)
+            short = diff(log10.(_pgrid(1e6, 200, 5.5; p_toa=10.0^(6.0-span)).pl))
+            @test isapprox(short[1] / short[end-3], 5.5 / (1 + 4.5*(2/9 + 7/9*S(0.6-span))); rtol=1e-2)
+        end
+
+        # A surface pressure 100 times lower moves the dense layers with it
+        lower = log10.(_pgrid(1e4, 200, 5.5).pl)
+        @test count(lower .> 4.0-0.6) > 0.95 * count(dense .> 6.0-0.6)
+        @test count(even .> 6.0-0.6) < 0.4 * count(dense .> 6.0-0.6)
+    end
+
+    # Levels are evenly spaced in log10(p) unless the user asks for a density above 1
+    @testset "levels_are_evenly_spaced_by_default" begin
+        atmos = _setup_only()
+        @test isapprox(atmos.surf_level_density, 1.0; rtol=1e-12)
+        # The even grid, built here from its definition: equal in every bit
+        x_low = 6.0*(1.0-1e-4)
+        x_mid = 0.6*x_low + (1.0-0.6)*range(-5.0, x_low; length=50)[end-1]
+        even  = 10.0 .^ vcat(range(-5.0, x_mid; length=49), x_low, 6.0)
+        @test _pgrid(1e6, 50, atmos.surf_level_density).pl == even
+        @test _pgrid(1e6, 50, 1.5).pl != even
+    end
+
+    # setup! must refuse a density below 1, above the maximum, or not a number, and name it
+    @testset "level_density_out_of_range_is_refused" begin
+        for density in (0.99, 0.0, -5.5, 20.01, Inf, -Inf, NaN)
+            atmos = atmosphere.Atmos_t()
+            logs, ok = Test.collect_test_logs() do
+                atmosphere.setup!(atmos, ROOT_DIR, OUT_DIR, "greygas", 1000.0, 1.0, 0.0, _THETA,
+                                    _TMP_SURF, _GRAVITY, _RADIUS, _NLEV, _P_SURF, _P_TOP,
+                                    Dict("H2O" => 1.0), "";
+                                    real_gas=false, thermo_functions=false,
+                                    surf_level_density=density)
+            end
+            @test ok == false
+            errs = [l.message for l in logs if l.level == Logging.Error]
+            @test any(occursin("Surface level density", m) for m in errs)
+            @test any(occursin(string(density), m) for m in errs)
+        end
     end
 
     # -----------------------------------------------------------------
