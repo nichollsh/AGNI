@@ -653,6 +653,79 @@ const lookup_rho = AGNI.consts._lookup_rho
 
 
     # -------------
+    # Helium takes its density from the CMS19 table when `He.nc` has one. The Van der Waals
+    # density cannot exceed 168 kg/m3 (molar mass over b), far too low deep in an envelope.
+    # The files are synthetic, so the test does not depend on the downloaded data.
+    # -------------
+    @testset "helium_density_follows_cms19_table_when_available" begin
+        mmw_He::Float64 = 4.002602e-3  # kg mol-1
+        scratch_dir::String = mktempdir()
+
+        # write a He.nc whose Van der Waals table is 100 kg/m3 everywhere
+        function write_he(name::String; cms19=nothing, dims=("cms19_T", "cms19_P"))::String
+            dir = mkpath(joinpath(scratch_dir, name))
+            NCDataset(joinpath(dir, "He.nc"), "c") do ds
+                defVar(ds, "created", species.MIN_DATA_VERSION, ())
+                defVar(ds, "mmw", mmw_He, ())
+                defVar(ds, "JANAF", "He", ())
+                defVar(ds, "vdw_T", [100.0, 5000.0], ("vdw_T",))
+                defVar(ds, "vdw_P", [0.0, 11.0], ("vdw_P",))
+                defVar(ds, "vdw_rho", fill(2.0, 2, 2), ("vdw_T", "vdw_P"))
+                if !isnothing(cms19)
+                    defVar(ds, "cms19_T", cms19[1], ("cms19_T",))
+                    defVar(ds, "cms19_P", cms19[2], ("cms19_P",))
+                    defVar(ds, "cms19_rho", cms19[3], dims)
+                end
+            end
+            return dir
+        end
+        load(dir; real_gas=true) = species.load_gas(dir, "He", true, real_gas; check_integrity=false)
+
+        # four nodes of TABLE_HE_TP_v1 of Chabrier et al. (2019), at 10^3.3 and 10^3.35 K,
+        # and at 1e9 and 1e10 Pa [log10 kg m-3]
+        nodes = (10.0 .^ [3.3, 3.35], [9.0, 10.0], [2.212072 2.797977; 2.180734 2.786829])
+        dir_table = write_he("table"; cms19=nodes)
+        gas = load(dir_table)
+        @test !gas.fail
+        @test gas.eos == species.EOS_CMS19
+
+        # at a node, and between the nodes (worked by hand, linear in T and log10 P)
+        @test isapprox(density.calc_rho_gas(10.0^3.35, 1e9, gas), 151.61; rtol=1e-4)
+        rho = density.calc_rho_gas(2120.0, 3e9, gas)
+        @test isapprox(rho, 302.34; rtol=1e-4)
+
+        # above the Van der Waals limit, and below an ideal gas, which ignores repulsion
+        @test rho > mmw_He / 2.38e-5
+        @test rho < density._rho_ideal(2120.0, 3e9, mmw_He)
+        # with pressure and temperature exchanged or wrong, these would not hold
+        @test density.calc_rho_gas(2120.0, 9e9, gas) > rho
+        @test density.calc_rho_gas(2220.0, 3e9, gas) < rho
+
+        # the table is for real gases only
+        ideal = load(dir_table; real_gas=false)
+        @test !ideal.fail
+        @test ideal.eos == species.EOS_IDEAL
+
+        # no table: Van der Waals with a warning, and not a failure
+        dir_vdw = write_he("vdw")
+        local vdw::species.Gas_t
+        @test_logs (:warn, r"Could not find CMS19 table for He") (:warn, r"Using EOS_VDW for He") match_mode=:any begin
+            vdw = load(dir_vdw)
+        end
+        @test !vdw.fail
+        @test vdw.eos == species.EOS_VDW
+        @test isapprox(density.calc_rho_gas(2120.0, 3e9, vdw), 100.0; rtol=1e-10)
+
+        # a table on (P, T) has the right number of values but the wrong order, and is refused
+        dir_swapped = write_he("swapped"; cms19=([100.0, 5000.0], [0.0, 6.0, 11.0], zeros(3, 2)),
+                                          dims=("cms19_P", "cms19_T"))
+        with_logger(MinLevelLogger(current_logger(), Test.Logging.Error+1)) do
+            @test load(dir_swapped).fail
+        end
+    end
+
+
+    # -------------
     # Test load_gas's handling of malformed thermodynamic data files.
     # Each scenario writes a minimal synthetic NetCDF file to a scratch directory.
     # -------------

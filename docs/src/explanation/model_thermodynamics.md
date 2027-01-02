@@ -16,7 +16,7 @@ Densities of individual gas components are calculated using one of several equat
 
 * The **Van der Waals** equation of state is the default for most gases, accounting for intermolecular attractions and excluded volume [Kontogeorgis_TakingAnot_2019](@citep).
 * **AQUA** is implemented as the EOS for water across a wide range of pressures and temperatures, including supercritical states [haldemann_aqua_2020](@citep).
-* The [chabrier_eos_2019](@citet) EOS is used for hydrogen.
+* The [chabrier_eos_2019](@citet) EOS is used for hydrogen and helium. The Van der Waals density of helium cannot exceed 168 kg/m³, and at 2000 K and 100,000 bar this EOS gives a density 4 times higher. The published table of helium is unphysical at very low densities and in the cold, dense phase. The table in `He.nc` therefore follows the ideal gas law below 0.01 bar, and below 200 K the Van der Waals density, scaled to join the published values. If `He.nc` has no table, AGNI uses the Van der Waals density with a warning.
 * For any gas not covered by the above, AGNI falls back to the ideal gas EOS: $\rho = p \mu / (R T)$.
 
 The ideal gas approximation is accurate at low pressures and high temperatures; deviations become important at conditions found deep in the atmospheres of sub-Neptune exoplanets or near phase boundaries.

@@ -276,18 +276,18 @@ module species
                             # aqua data found -  this is preferred
                         else
                             @warn("Could not find AQUA table for H2O equation of state")
-                            @warn("    Using ideal gas EOS for H2O")
+                            @warn("    Using $(gas.eos) for H2O")
                         end
                     end
 
-                    # try to use cms19 EOS for dihydrogen
-                    if (formula == "H2") && ENABLE_CMS19
+                    # try to use cms19 EOS for dihydrogen and helium
+                    if (formula in ("H2", "He")) && ENABLE_CMS19
                         if haskey(ds, "cms19_T")
                             gas.eos = EOS_CMS19
                             # cms19 data found -  this is preferred
                         else
-                            @warn("Could not find CMS19 table for H2 equation of state")
-                            @warn("    Using ideal gas EOS for H2")
+                            @warn("Could not find CMS19 table for $formula equation of state")
+                            @warn("    Using $(gas.eos) for $formula")
                         end
                     end
 
@@ -314,11 +314,11 @@ module species
                     end
 
                     # check shape
-                    if !(length(gas.eos_ρ) == length(gas.eos_P) * length(gas.eos_T))
+                    if size(gas.eos_ρ) != (length(gas.eos_T), length(gas.eos_P))
                         @warn("Could not parse $formula EOS data from file")
                         @warn("    temp. length = $(length(gas.eos_T))")
                         @warn("    pres. length = $(length(gas.eos_P))")
-                        @warn("    dens. length = $(length(gas.eos_ρ))")
+                        @warn("    dens. shape  = $(size(gas.eos_ρ))")
                         gas.fail = true
                         return gas
                     end
